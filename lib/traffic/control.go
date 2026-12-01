@@ -40,6 +40,9 @@ type ControlCommand struct {
 	IPv6Only bool   `json:"ipv6_only,omitempty"`
 	Port     int    `json:"port,omitempty"`
 
+	// For "run": the --max-qps ceiling. Always taken: 0 removes it.
+	QPSCeiling int `json:"qps_ceiling"`
+
 	// For "extend": additional time.
 	ExtendBy Duration `json:"extend_by,omitempty"`
 }
@@ -231,8 +234,16 @@ func (cs *controlServer) handleConn(conn net.Conn) {
 		}
 
 	case "run":
+		msg := "Reconfigured."
+		// A reconfigure takes every value, the ceiling too: say so
+		// when that lifts or moves it, since forgetting --max-qps is
+		// how a client gets itself blocked.
+		if old := ceiling.limit(); old != cmd.QPSCeiling {
+			msg += fmt.Sprintf(" max-qps %s -> %s.",
+				ceilingString(old), ceilingString(cmd.QPSCeiling))
+		}
 		cs.reconfigCh <- cmd
-		resp = ControlResponse{OK: true, Message: "Reconfigured."}
+		resp = ControlResponse{OK: true, Message: msg}
 
 	case "status":
 		resp = ControlResponse{OK: true, Message: "Running."}
@@ -242,4 +253,12 @@ func (cs *controlServer) handleConn(conn net.Conn) {
 	}
 
 	json.NewEncoder(conn).Encode(resp)
+}
+
+// ceilingString shows a --max-qps value.
+func ceilingString(n int) string {
+	if n <= 0 {
+		return "none"
+	}
+	return fmt.Sprint(n)
 }

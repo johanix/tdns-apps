@@ -126,7 +126,8 @@ func Commands() []*cobra.Command {
 // flags merely by being linked cannot be used twice, cannot be tested without
 // global state, and forces its own opinion about which command owns them.
 func RegisterFlags(fs *pflag.FlagSet) {
-	fs.IntVarP(&maxQPS, "max", "m", 1000, "Maximum queries per second per target, over all qnames")
+	fs.IntVarP(&maxQPS, "max", "m", 1000, "Peak queries per second per target, over all qnames: the shape's peak, not a ceiling")
+	fs.IntVar(&qpsCeiling, "max-qps", 0, "Hard ceiling on queries per second for the whole process: all targets, transports\nand qnames, discovery included; overrides --max, the shape and --rate (0: none)")
 	fs.StringVarP(&trafficQName, "qname", "", "", "Domain name to query for")
 	fs.StringVarP(&trafficQType, "qtype", "", "A", "RR type to query for (A, AAAA, NS, MX, ...; or 'random' for a mix)")
 	fs.StringSliceVarP(&targetList, "targets", "t", []string{}, "List of target IPs or domain names")

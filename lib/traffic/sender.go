@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"errors"
 	"log"
 	"math/rand"
 	"sort"
@@ -61,13 +62,19 @@ type generator struct {
 	qtype     uint16
 	prefixPct int
 	rot       int
+	caps      capLog
 }
 
 // second starts one second of queries at qps per target, after
 // dropping the targets found unreachable since the previous second.
+// The --max-qps ceiling cuts qps down to its share of each target.
 // It does not wait for the second to pass.
 func (g *generator) second(qps int) {
 	g.targets = g.s.collect(g.targets)
+	limit := ceiling.limit()
+	allowed := capQPS(qps, len(g.targets), limit)
+	g.caps.note(qps, allowed, len(g.targets), limit)
+	qps = allowed
 	log.Printf("Sending %d qps to each of %d targets: %v",
 		qps, len(g.targets), g.targets)
 	p := plan{
@@ -147,6 +154,7 @@ func (s *sender) pace(start time.Time, p plan) (sent, skipped int) {
 		return 0, 0
 	}
 	total := p.qps * len(p.targets)
+	behind := 0 // of skipped, those the ceiling would not take
 	var timer *time.Timer
 	defer func() {
 		if timer != nil {
@@ -172,27 +180,48 @@ func (s *sender) pace(start time.Time, p plan) (sent, skipped int) {
 		}
 		name := p.names[(p.rot+i)%len(p.names)]
 		for _, target := range p.targets {
-			if s.send(p, target, name) {
+			switch s.send(p, target, name) {
+			case nil:
 				sent++
-			} else {
+			case errCeiling:
+				skipped++
+				behind++
+			default:
 				skipped++
 			}
 		}
 	}
-	if skipped > 0 {
+	if n := skipped - behind; n > 0 {
 		log.Printf("in-flight cap %d reached: %d of %d queries not sent",
-			cap(s.sem), skipped, total)
+			cap(s.sem), n, total)
+	}
+	if behind > 0 {
+		log.Printf("max-qps %d: %d of %d queries not sent",
+			ceiling.limit(), behind, total)
 	}
 	return sent, skipped
 }
 
-// send starts one query and returns at once. It returns false, sending
-// nothing, if the in-flight cap is reached.
-func (s *sender) send(p plan, target, name string) bool {
+// Why send did not send a query.
+var (
+	errInFlightCap = errors.New("in-flight cap reached")
+	errCeiling     = errors.New("max-qps ceiling a second behind")
+)
+
+// send starts one query and returns at once, once the --max-qps
+// ceiling allows it. It sends nothing, and says why, if the in-flight
+// cap is reached or the ceiling is a second behind.
+//
+// Every query of a run leaves through here, which is what makes the
+// ceiling a guarantee.
+func (s *sender) send(p plan, target, name string) error {
+	if !ceiling.take(s.done) {
+		return errCeiling
+	}
 	select {
 	case s.sem <- struct{}{}:
 	default:
-		return false
+		return errInFlightCap
 	}
 	qt := p.qtype
 	if qt == 0 {
@@ -210,7 +239,7 @@ func (s *sender) send(p plan, target, name string) bool {
 			s.noteError(target, err)
 		}
 	}()
-	return true
+	return nil
 }
 
 func (s *sender) noteError(target string, err error) {

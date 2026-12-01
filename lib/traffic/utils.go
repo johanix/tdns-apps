@@ -26,6 +26,7 @@ var cycleDuration time.Duration
 var ipv4Only bool
 var ipv6Only bool
 var trafficPort int
+var qpsCeiling int
 
 // weightedQTypes defines the pool and relative weights for --qtype=random.
 // The weights produce a realistic-looking distribution where common types
@@ -92,6 +93,10 @@ func checkQueryFlags() {
 	if trafficPort < 1 || trafficPort > 65535 {
 		log.Fatalf("bad --port %d: want 1-65535", trafficPort)
 	}
+	if qpsCeiling < 0 {
+		log.Fatalf("bad --max-qps %d: want 0 (none) or more", qpsCeiling)
+	}
+	ceiling.set(qpsCeiling)
 }
 
 // makeClients returns one or two dns.Clients based on the --transport
@@ -155,7 +160,7 @@ func resolveTargets(targets, names []string) []string {
 	client := &dns.Client{Timeout: queryTimeout}
 	port := strconv.Itoa(trafficPort)
 	for _, target := range targets {
-		ips, err := net.LookupIP(target)
+		ips, err := lookupIP(target)
 		if err != nil {
 			log.Printf("Error resolving target %s: %v", target, err)
 			continue
@@ -174,6 +179,7 @@ func resolveTargets(targets, names []string) []string {
 			address := net.JoinHostPort(ip.String(), port)
 			m := new(dns.Msg)
 			m.SetQuestion(probeName, probeType)
+			ceiling.wait()
 			_, _, err := client.Exchange(m, address)
 			if err != nil {
 				log.Printf("Warning: probe %s %s to %s failed: %v — keeping target anyway",
@@ -186,6 +192,18 @@ func resolveTargets(targets, names []string) []string {
 		}
 	}
 	return resolved
+}
+
+// lookupIP resolves name, taking two --max-qps slots (A and AAAA) if
+// that means asking the resolver: the ceiling counts every query this
+// process causes, not only the ones it sends itself.
+func lookupIP(name string) ([]net.IP, error) {
+	if ip := net.ParseIP(name); ip != nil {
+		return []net.IP{ip}, nil
+	}
+	ceiling.wait()
+	ceiling.wait()
+	return net.LookupIP(name)
 }
 
 // rampStep returns how much the rate changes each second for a ramp

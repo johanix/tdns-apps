@@ -173,8 +173,8 @@ func runTraffic(cmd *cobra.Command, args []string) {
 	log.Printf("targets=%d qnames=%d qtype=%s port=%d transport=%s prefix=%d%%",
 		len(targets), len(names), trafficQType, trafficPort,
 		trafficTransport, randomPrefixPct)
-	log.Printf("in-flight cap %d queries, query timeout %v",
-		cap(s.sem), queryTimeout)
+	log.Printf("in-flight cap %d queries, query timeout %v, max-qps %s",
+		cap(s.sem), queryTimeout, ceilingString(qpsCeiling))
 	if maxTime > 0 {
 		log.Printf("Maximum run time: %v", maxTime)
 	}
@@ -287,6 +287,7 @@ func reconfigCommand(names []string) ControlCommand {
 		IPv4Only:        ipv4Only,
 		IPv6Only:        ipv6Only,
 		Port:            trafficPort,
+		QPSCeiling:      qpsCeiling,
 	}
 }
 
@@ -326,6 +327,12 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 	if c.Port > 0 && c.Port <= 65535 {
 		trafficPort = c.Port
 	}
+	if c.QPSCeiling != ceiling.limit() {
+		log.Printf("reconfigure: max-qps %s -> %s",
+			ceilingString(ceiling.limit()), ceilingString(c.QPSCeiling))
+	}
+	qpsCeiling = max(c.QPSCeiling, 0)
+	ceiling.set(qpsCeiling)
 	if c.Transport != "" {
 		trafficTransport = c.Transport
 		g.clients = makeClients(trafficTransport)

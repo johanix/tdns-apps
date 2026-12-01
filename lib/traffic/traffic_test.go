@@ -338,8 +338,10 @@ func TestRampStepIsClampedAndNeedsASecond(t *testing.T) {
 func TestReconfigureCarriesQueryFlags(t *testing.T) {
 	saved := []any{trafficQType, ipv4Only, ipv6Only, trafficPort,
 		shapeName, peakCount, maxQPS, cycleDuration, trafficTransport,
-		targetList, randomPrefixPct}
+		targetList, randomPrefixPct, qpsCeiling}
 	defer func() {
+		qpsCeiling = saved[11].(int)
+		ceiling.set(qpsCeiling)
 		trafficQType = saved[0].(string)
 		ipv4Only, ipv6Only = saved[1].(bool), saved[2].(bool)
 		trafficPort = saved[3].(int)
@@ -355,6 +357,7 @@ func TestReconfigureCarriesQueryFlags(t *testing.T) {
 	cycleDuration, trafficTransport = time.Minute, "udp"
 	targetList = []string{"127.0.0.1"}
 	trafficQType, ipv4Only, ipv6Only, trafficPort = "MX", true, false, 5399
+	qpsCeiling = 800
 
 	b, err := json.Marshal(reconfigCommand([]string{"a.example."}))
 	if err != nil {
@@ -366,7 +369,8 @@ func TestReconfigureCarriesQueryFlags(t *testing.T) {
 	}
 
 	// The server side, started with other values.
-	trafficQType, ipv4Only, trafficPort = "A", false, 53
+	trafficQType, ipv4Only, trafficPort, qpsCeiling = "A", false, 53, 0
+	ceiling.set(0)
 	g := &generator{s: newSender(1), qtype: dns.TypeA}
 	applyReconfig(g, c)
 	if trafficQType != "MX" || g.qtype != dns.TypeMX {
@@ -380,6 +384,10 @@ func TestReconfigureCarriesQueryFlags(t *testing.T) {
 	}
 	if len(g.targets) != 1 || g.targets[0] != "127.0.0.1:5399" {
 		t.Errorf("targets %v, want [127.0.0.1:5399]", g.targets)
+	}
+	if qpsCeiling != 800 || ceiling.limit() != 800 {
+		t.Errorf("max-qps %d, ceiling %d, want 800", qpsCeiling,
+			ceiling.limit())
 	}
 	if maxQPS != 700 || shapeName != "sine" {
 		t.Errorf("max %d shape %s, want 700 sine", maxQPS, shapeName)
