@@ -37,6 +37,7 @@ type ControlCommand struct {
 	TLSVerify  bool   `json:"tls_verify,omitempty"`
 	ServerName string `json:"server_name,omitempty"`
 	DoHPath    string `json:"doh_path,omitempty"`
+	DDRStrict  bool   `json:"ddr_strict,omitempty"`
 
 	// For "run": what to ask and where. An empty QType keeps the
 	// server's own; the address families and the port are always

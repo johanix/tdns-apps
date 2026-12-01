@@ -296,6 +296,7 @@ func reconfigCommand(names []string) ControlCommand {
 		TLSVerify:       tlsVerify,
 		ServerName:      serverName,
 		DoHPath:         dohPath,
+		DDRStrict:       ddrStrict,
 	}
 }
 
@@ -353,7 +354,7 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 	if c.Conns >= 1 && c.Conns <= 64 {
 		connsPerTarget = c.Conns
 	}
-	tlsVerify, serverName = c.TLSVerify, c.ServerName
+	tlsVerify, serverName, ddrStrict = c.TLSVerify, c.ServerName, c.DDRStrict
 	if c.DoHPath != "" {
 		dohPath = c.DoHPath
 	}

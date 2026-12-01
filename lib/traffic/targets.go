@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"io"
 	"log"
 	"net"
 	"sync/atomic"
@@ -16,6 +17,10 @@ var (
 	serverName     string // --server-name
 	dohPath        string // --doh-path
 )
+
+// discoverOut is where discovery prints what it found; nil means the
+// log, for a run that may be detached.
+var discoverOut io.Writer
 
 // target is one address queries go to, with an endpoint for each
 // transport in --transport. Queries to it go round-robin over them.
@@ -68,9 +73,16 @@ func familyOK(ip net.IP) bool {
 // also opens the kept-open connections ahead of the load.
 func buildTargets(names []string, qnames []string, probe bool,
 	stats *statsTable) []*target {
-	specs, _, err := parseTransports(trafficTransport)
+	specs, disc, err := parseTransports(trafficTransport)
 	if err != nil {
 		log.Fatalf("bad --transport: %v", err) // checked by the caller
+	}
+	if disc {
+		w := discoverOut
+		if w == nil {
+			w = log.Writer()
+		}
+		return discoverTargets(names, qnames, probe, stats, w)
 	}
 
 	var targets []*target
