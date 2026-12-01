@@ -1018,12 +1018,9 @@ func (d *discovery) verdict() string {
 }
 
 // fit writes line, within 72 columns where it can: a line that is
-// wider is broken after the last of seps that fits, ": " if none is
-// given, and the rest goes on a line of its own, indented by indent.
+// wider is broken after the last of seps that fits, and the rest goes
+// on a line of its own, indented by indent.
 func fit(w io.Writer, line, indent string, seps ...string) {
-	if len(seps) == 0 {
-		seps = []string{": "}
-	}
 	if len(line) > 72 {
 		cut := -1
 		for _, sep := range seps {
@@ -1038,6 +1035,17 @@ func fit(w io.Writer, line, indent string, seps ...string) {
 	fmt.Fprintln(w, line)
 }
 
+// fitPair writes first and rest on one line when that fits in 72
+// columns, else rest on a line of its own, indented by indent.
+func fitPair(w io.Writer, first, rest, indent string) {
+	if len(first)+1+len(rest) <= 72 {
+		fmt.Fprintln(w, first+" "+rest)
+		return
+	}
+	fmt.Fprintln(w, first)
+	fmt.Fprintln(w, indent+rest)
+}
+
 // print writes what was found: the type and the verdict first, then a
 // line per question asked, a line per endpoint with its share of the
 // load, what was left out, and the warning if the target stays with
@@ -1047,9 +1055,11 @@ func (d *discovery) print(w io.Writer) {
 	if d.stype != "" {
 		head += d.stype + " (" + d.why + "): "
 	}
-	fit(w, head+d.verdict(), "  ")
+	fitPair(w, strings.TrimSuffix(head, " "), d.verdict(), "  ")
 	for _, a := range d.asked {
-		fit(w, "  "+a, "      ")
+		// The question holds no ": ", the outcome may.
+		q, outcome, _ := strings.Cut(a, ": ")
+		fitPair(w, "  "+q+":", outcome, "      ")
 	}
 	total := 0
 	for _, e := range d.eps {

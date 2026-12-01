@@ -758,3 +758,26 @@ func TestNamedTargetWithoutAddressIsLeftOut(t *testing.T) {
 			d.ignored)
 	}
 }
+
+// A head too long for one line breaks after the type, never inside
+// the verdict; a question line breaks after the question.
+func TestReportBreaksAfterTheType(t *testing.T) {
+	d := &discovery{target: "ns1.long-name.example.com", stype: typeAuth,
+		why: "RA clear", udpOnly: true,
+		asked: []string{"asked _dns.ns1.long-name.example.com. SVCB: " +
+			"alias to _dns.ns1.provider.example.com"},
+		eps: []discovered{{kind: kindUDP, ip: net.ParseIP("192.0.2.1"),
+			port: 53, weight: 100, share: 1}}}
+	lines := report(t, d)
+	want := []string{
+		"discover ns1.long-name.example.com: auth server (RA clear):",
+		"  signal: udp only",
+		"  asked _dns.ns1.long-name.example.com. SVCB:",
+		"      alias to _dns.ns1.provider.example.com",
+		"  udp 192.0.2.1:53 100% weight 100",
+	}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		t.Errorf("report:\n%s\nwant:\n%s", strings.Join(lines, "\n"),
+			strings.Join(want, "\n"))
+	}
+}
