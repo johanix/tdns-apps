@@ -57,6 +57,11 @@ tdns-traffic battery @192.0.2.1 --transport doq:1234 \
    --random-label --qtype random --count 10000 \
    example.com example.net example.org
 
+# Every query asking the resolver for strict privacy, and the
+# PRIVACY status of the answers counted:
+tdns-traffic battery @2001:db8::53 --transport dot,doq \
+   --privacy --count 300 example.com
+
 # As a background server (requires --maxtime):
 tdns-traffic run --server --maxtime 1h --shape sine \
    --max 2000 -t 192.0.2.1 --qname example.com \
@@ -93,6 +98,7 @@ shape.
 | `--server-name NAME` | TLS server name, and the name discovery asks about, for targets given as addresses |
 | `--doh-path PATH` | DoH path (default: `/dns-query`) |
 | `--ddr-strict` | With `discover` through resolver.arpa, refuse unverified endpoints |
+| `--privacy[=LEVEL]` | The PRIVACY EDNS(0) option on every query: `strict`, `opportunistic` or `none`; bare `--privacy` is strict. See [Privacy](#privacy---privacy) |
 | `--random-prefix N` | Prepend a random 8-character label to the qname of N% of the queries (0-100, default: 0); a value outside 0-100 is an error |
 | `--server` | Detach to the background once started (requires `--maxtime`); see [Server Mode](#server-mode-and-control) |
 | `--maxtime DUR` | Maximum run time, counted from the start of the run (required with `--server`) |
@@ -122,7 +128,8 @@ in-flight cap 10000 reached: 1834 of 12000 queries not sent
 Query errors are logged once a second per endpoint (transport and
 address), as a count and the last error. When the run ends it logs
 the counts per transport: sent, answered, rcodes, timeouts, errors
-and reconnects (see [Counts](#counts)).
+and reconnects, and with `--privacy` the PRIVACY status of the
+answers (see [Counts](#counts)).
 
 A target that answers "no route to host" is dropped from the next
 second on. When none is left, `run` idles until it is reconfigured,
@@ -170,8 +177,9 @@ If a server instance is already running, `run` sends it the new
 settings instead of starting a second instance. Shape, peaks, max,
 max-qps, cycle, targets, qnames (with `--zones` and `--labels-file`
 applied), random label, qtype, port, transport list, conns,
-tls-verify, server-name, doh-path, ddr-strict, random prefix and
-`-4`/`-6` all take the new invocation's values, defaults included.
+tls-verify, server-name, doh-path, ddr-strict, random prefix,
+privacy and `-4`/`-6` all take the new invocation's values, defaults
+included.
 The targets are resolved (or discovered) and probed again, new
 connections are opened, and the old ones are closed once the queries
 in flight on them are done. `--maxtime` and `--logfile` are ignored
@@ -189,11 +197,15 @@ all of these. `run` checks its flags before it sends them, so this
 is mostly for hand-written control commands.
 
 Defaults included means a reconfigure without `--max-qps` lifts the
-ceiling. The reply says so whenever the ceiling changes:
+ceiling, and one without `--privacy` turns the PRIVACY option off.
+The reply says so whenever either changes:
 
 ```
-Reconfigured. max-qps 800 -> none.
+Reconfigured. max-qps 800 -> none. privacy strict -> off.
 ```
+
+A level the server cannot use (a hand-written command) is refused
+in the reply, and the old one kept.
 
 #### Transports
 
@@ -308,6 +320,38 @@ discover 192.0.2.1: ok: 3 endpoints
 
 `run` writes it to the log, `battery` to stdout.
 
+#### Privacy: `--privacy`
+
+`--privacy[=LEVEL]` puts the PRIVACY EDNS(0) option (code 65007) on
+every query, as `dog +privacy` does. The option asks a resolver to
+fetch the data over an encrypted transport between itself and the
+authoritative servers. Only tdns-imr implements it today; any other
+server ignores the option.
+
+| Level | Octet | Asks for |
+|-------|-------|----------|
+| `none` (`0`, `no`, `off`) | 0 | nothing; the option is sent with 0 |
+| `opportunistic` (`1`, `opp`) | 1 | encrypted if available, else cleartext |
+| `strict` (`2`) | 2 | encrypted, or fail |
+
+- A **bare `--privacy` is strict**, as a bare `+privacy` is in dog.
+- A level needs the `=`: `--privacy=none`. `--privacy none` would be
+  strict with an argument `none`, so it is refused with a hint.
+- With no `--privacy` the option is not sent at all.
+  `--privacy=none` sends it with 0, as dog does.
+- `run`, `rampup`, `dga` and `battery` take it. `battery` also takes
+  dog's `+privacy[=LEVEL]` and `+pr[=LEVEL]` as arguments.
+
+Every query of the run carries it, over every transport: the load,
+the probes and the discovery queries. A query with no OPT RR gets
+one (UDP size 1232, DO clear); a query that already has one keeps
+its size, flags and other options.
+
+There is no warning for strict over **udp** or **tcp**: tdns-traffic
+generates load, usually for random names, not private lookups. The
+answers are counted by their PRIVACY status (see
+[Counts](#counts)).
+
 ### `battery`
 
 ```
@@ -324,6 +368,7 @@ arguments are the zones the names are made from.
 | `--labels-file FILE` | Every label in the file on every zone |
 | `--count N` | Total queries (default: one pass over the `--labels-file` names at each target, else 1000) |
 | `--rate R` | Queries per second over all targets (default: 100), never over `--max-qps` |
+| `--privacy[=LEVEL]` | The PRIVACY EDNS(0) option on every query; bare is strict. See [Privacy](#privacy---privacy) |
 
 With neither `--random-label` nor `--labels-file`, the zones
 themselves are asked. `--qtype random` gives the mix of query types,
@@ -337,6 +382,14 @@ There is no server mode; ^C stops early and still prints the counts.
 tdns-traffic battery @192.0.2.1 --transport doq:1234 \
    --random-label --qtype random --count 10000 \
    example.com example.net example.org
+```
+
+As in dog, `+privacy[=LEVEL]` or `+pr[=LEVEL]` among the arguments
+is `--privacy[=LEVEL]`; bare is strict. Given both ways, they must
+agree. Any other `+` argument is an error, not a zone name.
+
+```
+tdns-traffic battery @192.0.2.1 +pr=opportunistic example.com
 ```
 
 #### Counts
@@ -357,6 +410,29 @@ dot              1000     1000        0        0        0
 doq              1000     1000        0        0        0
   NOERROR 667  NXDOMAIN 333
 ```
+
+With `--privacy`, each transport (and target) also gets a line with
+the PRIVACY status of the answers to the queries that carried the
+option: **encrypted**, **cleartext**, **from cache** (the resolver
+says nothing of the transport), **other** (a status it does not
+know) or **absent** (no well-formed option in the answer). Then
+**unavailable EDE**: the answers that carry tdns's EDE 526,
+privacy requested but only an unencrypted transport available,
+which strict gets with SERVFAIL. Only the counts that are not zero
+are shown:
+
+```
+battery: ok: 30 of 30 answered
+                 sent answered timeouts   errors   reconn
+dot                15       15        0        0        0
+  NOERROR 12  SERVFAIL 3
+  privacy: encrypted 2  from cache 10  absent 3  unavailable EDE 3
+doq                15       15        0        0        0
+  NOERROR 15
+  privacy: from cache 15
+```
+
+`run` logs the same lines when it ends.
 
 ### `stop`
 
@@ -386,16 +462,16 @@ its length, and each step changes the rate by `--max` divided by the
 ramp's length in seconds, but by at least 1 qps, so a ramp longer
 than `--max` seconds ends early. The ramp up ends at `--max` and the
 ramp down at 0. The ramp phases must be at least 1s. The rate means
-the same as for `run`. Still works, but `run` with `--shape` is
-preferred.
+the same as for `run`, and `--privacy` works as for `run`. Still
+works, but `run` with `--shape` is preferred.
 
 ### `dga`
 
 Domain Generation Algorithm mode. Generates query names
 algorithmically using MD5+time or linear numbering, and each second
 sends one query for the current name to each target, honouring
-`--qtype`, `--port`, `--transport` and `--max-qps`. The name changes
-every 5 seconds.
+`--qtype`, `--port`, `--transport`, `--privacy` and `--max-qps`. The
+name changes every 5 seconds.
 
 | Flag | Description |
 |------|-------------|

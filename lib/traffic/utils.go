@@ -230,9 +230,9 @@ func CurrentDGA(dgaalg, seed, basename string) string {
 // sendDGAQueries sends one query for name to each target, without
 // waiting for the answers.
 func sendDGAQueries(s *sender, targets []*target, name string,
-	qtype uint16) {
-	qt := dns.TypeToString[qtype]
-	if qtype == 0 {
+	o queryOpts) {
+	qt := dns.TypeToString[o.qtype]
+	if o.qtype == 0 {
 		qt = "random"
 	}
 	log.Printf("dga: %s %s to %d targets", name, qt, len(targets))
@@ -240,7 +240,7 @@ func sendDGAQueries(s *sender, targets []*target, name string,
 		targets:   targets,
 		names:     []string{name},
 		qps:       1,
-		queryOpts: queryOpts{qtype: qtype},
+		queryOpts: o,
 	})
 }
 

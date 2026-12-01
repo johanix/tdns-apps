@@ -25,6 +25,12 @@ type epStats struct {
 	skipped    atomic.Int64 // no QUIC stream or message ID free
 	reconnects atomic.Int64
 	rcodes     [rcodeSlots]atomic.Int64
+
+	// Answers to queries that carried the PRIVACY option, by the
+	// status in the answer (see privacyOf), and those of them with
+	// the privacy-unavailable EDE.
+	privacy     [privSlots]atomic.Int64
+	privUnavail atomic.Int64
 }
 
 // rcodeSlots holds the rcodes up to BADCOOKIE (23); the last slot
@@ -48,6 +54,19 @@ func (st *epStats) record(r *dns.Msg, err error) {
 	default:
 		st.sent.Add(1)
 		st.errors.Add(1)
+	}
+}
+
+// recordPrivacy counts the PRIVACY status and EDE of an answer to a
+// query that carried the option.
+func (st *epStats) recordPrivacy(r *dns.Msg) {
+	if r == nil {
+		return
+	}
+	slot, unavailable := privacyOf(r)
+	st.privacy[slot].Add(1)
+	if unavailable {
+		st.privUnavail.Add(1)
 	}
 }
 
@@ -89,6 +108,8 @@ func (t *statsTable) get(host, kind string) *epStats {
 type counts struct {
 	sent, answered, timeouts, errors, skipped, reconnects int64
 	rcodes                                                [rcodeSlots]int64
+	privacy                                               [privSlots]int64
+	privUnavail                                           int64
 }
 
 func (st *epStats) snapshot() counts {
@@ -103,6 +124,10 @@ func (st *epStats) snapshot() counts {
 	for i := range c.rcodes {
 		c.rcodes[i] = st.rcodes[i].Load()
 	}
+	for i := range c.privacy {
+		c.privacy[i] = st.privacy[i].Load()
+	}
+	c.privUnavail = st.privUnavail.Load()
 	return c
 }
 
@@ -116,6 +141,10 @@ func (c *counts) add(o counts) {
 	for i := range c.rcodes {
 		c.rcodes[i] += o.rcodes[i]
 	}
+	for i := range c.privacy {
+		c.privacy[i] += o.privacy[i]
+	}
+	c.privUnavail += o.privUnavail
 }
 
 // transportOrder is the order the report lists transports in.
@@ -181,6 +210,9 @@ func (t *statsTable) report(w io.Writer, what string, extraSkipped int64) {
 		if rc := rcodeLine(c.rcodes); rc != "" {
 			fmt.Fprintf(w, "%s  %s\n", indent, rc)
 		}
+		if pl := privacyLine(c); pl != "" {
+			fmt.Fprintf(w, "%s  %s\n", indent, pl)
+		}
 	}
 
 	byKind := map[string]counts{}
@@ -227,6 +259,39 @@ func rcodeLine(rc [rcodeSlots]int64) string {
 		}
 		parts = append(parts, fmt.Sprintf("%s %d", name, n))
 	}
+	return wrapParts(parts)
+}
+
+// privacyLine lists the PRIVACY statuses seen in the answers to queries
+// that carried the option, and the privacy-unavailable EDEs, or is ""
+// when no such query was answered.
+func privacyLine(c counts) string {
+	var parts []string
+	for _, x := range []struct {
+		n    int64
+		what string
+	}{
+		{c.privacy[privacyEncrypted], "encrypted"},
+		{c.privacy[privacyCleartext], "cleartext"},
+		{c.privacy[privacyCached], "from cache"},
+		{c.privacy[privSlotOther], "other"},
+		{c.privacy[privSlotAbsent], "absent"},
+		{c.privUnavail, "unavailable EDE"},
+	} {
+		if x.n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", x.what, x.n))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	parts[0] = "privacy: " + parts[0]
+	return wrapParts(parts)
+}
+
+// wrapParts joins the parts of a count line two spaces apart, wrapped
+// well inside 72 columns.
+func wrapParts(parts []string) string {
 	var b strings.Builder
 	col := 0
 	for i, p := range parts {

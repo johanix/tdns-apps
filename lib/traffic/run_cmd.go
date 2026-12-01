@@ -96,6 +96,7 @@ func runTraffic(cmd *cobra.Command, args []string) {
 		log.Fatal("No targets specified")
 	}
 	checkQueryFlags()
+	checkPrivacyFlag()
 	if cycleDuration <= 0 {
 		log.Fatal("--cycle must be positive")
 	}
@@ -177,7 +178,7 @@ func runTraffic(cmd *cobra.Command, args []string) {
 		targets: targets,
 		names:   names,
 		opts: queryOpts{qtype: qtype, prefixPct: randomPrefixPct,
-			randomLabel: randomLabelFlag},
+			randomLabel: randomLabelFlag, privacy: privacy},
 	}
 	// On the way out: stop sending, let the last answers come in,
 	// and log the counts.
@@ -193,6 +194,7 @@ func runTraffic(cmd *cobra.Command, args []string) {
 		len(targets), len(names), trafficQType, trafficTransport,
 		randomPrefixPct)
 	logEndpoints(targets)
+	logPrivacy()
 	log.Printf("in-flight cap %d queries, query timeout %v, max-qps %s",
 		cap(s.sem), queryTimeout, ceilingString(qpsCeiling))
 	if maxTime > 0 {
@@ -313,6 +315,7 @@ func reconfigCommand(names []string) ControlCommand {
 		DoHPath:         dohPath,
 		DDRStrict:       ddrStrict,
 		RandomLabel:     randomLabelFlag,
+		Privacy:         privacy.String(),
 	}
 }
 
@@ -324,8 +327,9 @@ func reconfigCommand(names []string) ControlCommand {
 // kill the server.
 func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 	log.Printf("reconfiguring: shape=%s max=%d cycle=%v qtype=%s "+
-		"transport=%s port=%d", c.Shape, c.MaxQPS, time.Duration(c.Cycle),
-		c.QType, c.Transport, c.Port)
+		"transport=%s port=%d privacy=%s", c.Shape, c.MaxQPS,
+		time.Duration(c.Cycle), c.QType, c.Transport, c.Port,
+		privacyShown(c.Privacy))
 	shapeFn, err := shapeFor(c.Shape, c.Peaks)
 	if err != nil {
 		log.Printf("reconfigure: %v; keeping %s", err, shapeName)
@@ -350,6 +354,18 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 	}
 	randomLabelFlag = c.RandomLabel
 	g.opts.randomLabel = c.RandomLabel
+	// Before the targets: their discovery and probes carry it too.
+	if p, err := parsePrivacyChoice(c.Privacy); err != nil {
+		log.Printf("reconfigure: bad privacy: %v; keeping %s", err,
+			privacyShown(privacy.String()))
+	} else {
+		if p != privacy {
+			log.Printf("reconfigure: privacy %s -> %s",
+				privacyShown(privacy.String()), privacyShown(p.String()))
+		}
+		privacy = p
+		g.opts.privacy = p
+	}
 	if len(c.Names) > 0 {
 		g.names = c.Names
 	}

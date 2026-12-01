@@ -19,6 +19,7 @@ var RampUpCmd = &cobra.Command{
 			log.Fatal("No targets specified")
 		}
 		checkQueryFlags()
+		checkPrivacyFlag()
 		for _, ph := range []struct {
 			flag string
 			d    time.Duration
@@ -48,10 +49,11 @@ var RampUpCmd = &cobra.Command{
 			s:             s,
 			targets:       targets,
 			names:         names,
-			opts:          queryOpts{qtype: qtype},
+			opts:          queryOpts{qtype: qtype, privacy: privacy},
 			stopWhenEmpty: true,
 		}
 		logEndpoints(g.targets)
+		logPrivacy()
 
 		zeroQPSDuration := cycleDuration - totalPhaseDuration
 		log.Printf("Zero QPS period between cycles: %v", zeroQPSDuration)
@@ -74,6 +76,7 @@ var DGACmd = &cobra.Command{
 			log.Fatal("No targets specified")
 		}
 		checkQueryFlags()
+		checkPrivacyFlag()
 
 		dgaalg, err := ParseDGA(dgaalg)
 		if err != nil {
@@ -97,6 +100,8 @@ var DGACmd = &cobra.Command{
 			log.Fatal("no reachable targets")
 		}
 		logEndpoints(targets)
+		logPrivacy()
+		o := queryOpts{qtype: qtype, privacy: privacy}
 
 		changeDGA := time.NewTicker(5 * time.Second)
 		defer changeDGA.Stop()
@@ -114,7 +119,7 @@ var DGACmd = &cobra.Command{
 				if targets = s.collect(targets); len(targets) == 0 {
 					log.Fatal("no targets left: stopping")
 				}
-				sendDGAQueries(s, targets, name, qtype)
+				sendDGAQueries(s, targets, name, o)
 			}
 		}
 	},
@@ -171,6 +176,9 @@ func RegisterFlags(fs *pflag.FlagSet) {
 	RunCmd.Flags().DurationVar(&maxTime, "maxtime", 0, "Maximum run time (required for --server, e.g. 30m, 2h)")
 	RunCmd.Flags().StringSliceVar(&zonesFlag, "zones", nil, "Zones to query under, comma-separated,\ninstead of --qname, --qname-file or the\nconfig")
 
+	for _, c := range []*cobra.Command{RunCmd, RampUpCmd, DGACmd, BatteryCmd} {
+		privacyFlag(c.Flags(), &privacy)
+	}
 	for _, c := range []*cobra.Command{RunCmd, BatteryCmd} {
 		c.Flags().BoolVar(&randomLabelFlag, "random-label", false, "A random leftmost label on every query")
 		c.Flags().StringVar(&labelsFile, "labels-file", "", "Labels, one per line, each put on every\nzone (or qname)")

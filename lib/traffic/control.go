@@ -58,6 +58,10 @@ type ControlCommand struct {
 	// For "run": the --max-qps ceiling. Always taken: 0 removes it.
 	QPSCeiling int `json:"qps_ceiling"`
 
+	// For "run": the --privacy level, "" for no PRIVACY option.
+	// Always taken: a reconfigure without --privacy turns it off.
+	Privacy string `json:"privacy,omitempty"`
+
 	// For "extend": additional time.
 	ExtendBy Duration `json:"extend_by,omitempty"`
 }
@@ -167,6 +171,7 @@ type controlServer struct {
 	// reconfigures still queued for the loop.
 	runMu       sync.Mutex
 	sentCeiling int
+	sentPrivacy string // as privacyChoice.String has it
 }
 
 // errSocketInUse is returned by newControlServer when another process
@@ -209,6 +214,7 @@ func listenControl(path string, stopCh chan struct{}, extendCh chan extendReq,
 		extendCh:    extendCh,
 		reconfigCh:  reconfigCh,
 		sentCeiling: ceiling.limit(),
+		sentPrivacy: privacy.String(),
 	}, nil
 }
 
@@ -316,14 +322,30 @@ func (cs *controlServer) handleConn(conn net.Conn) {
 		// A reconfigure takes every value, the ceiling too: say so
 		// when that lifts or moves it, since forgetting --max-qps is
 		// how a client gets itself blocked.
+		// So does --privacy: a reconfigure without it turns the
+		// option off.
 		cs.runMu.Lock()
 		old, now := cs.sentCeiling, max(cmd.QPSCeiling, 0)
 		cs.sentCeiling = now
+		oldP, nowP := cs.sentPrivacy, cs.sentPrivacy
+		p, perr := parsePrivacyChoice(cmd.Privacy)
+		if perr == nil {
+			nowP = p.String()
+			cs.sentPrivacy = nowP
+		}
 		cs.reconfigCh <- cmd
 		cs.runMu.Unlock()
 		if old != now {
 			msg += fmt.Sprintf(" max-qps %s -> %s.",
 				ceilingString(old), ceilingString(now))
+		}
+		switch {
+		case perr != nil:
+			msg += fmt.Sprintf(" privacy %q refused: kept %s.",
+				cmd.Privacy, privacyShown(oldP))
+		case oldP != nowP:
+			msg += fmt.Sprintf(" privacy %s -> %s.",
+				privacyShown(oldP), privacyShown(nowP))
 		}
 		resp = ControlResponse{OK: true, Message: msg}
 

@@ -57,9 +57,12 @@ func TestRegisterFlagsCoversEveryCommandsNeeds(t *testing.T) {
 	// Per-command flags land on their own command, not on the shared set.
 	for cmdName, flags := range map[string][]string{
 		"run": {"shape", "peaks", "qname-file", "random-prefix", "server",
-			"logfile", "maxtime", "zones", "random-label", "labels-file"},
-		"battery": {"random-label", "labels-file", "count", "rate"},
-		"dga":     {"seed", "alg", "basename"},
+			"logfile", "maxtime", "zones", "random-label", "labels-file",
+			"privacy"},
+		"battery": {"random-label", "labels-file", "count", "rate",
+			"privacy"},
+		"dga":    {"seed", "alg", "basename", "privacy"},
+		"rampup": {"privacy"},
 	} {
 		var target *pflag.FlagSet
 		for _, c := range Commands() {

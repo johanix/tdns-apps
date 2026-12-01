@@ -28,7 +28,7 @@ var (
 )
 
 var BatteryCmd = &cobra.Command{
-	Use:   "battery @ADDR [@ADDR ...] [flags] ZONE [ZONE ...]",
+	Use:   "battery @ADDR [@ADDR ...] [flags] [+privacy[=LEVEL]] ZONE [ZONE ...]",
 	Short: "Send a fixed number of queries under some zones, then count the answers",
 	Long: `Send --count queries at --rate qps, dig-style: the targets are the
 @ arguments (or -t), the other arguments are zones. The names are the
@@ -38,7 +38,12 @@ zone. Queries go round-robin over the targets, and to each target
 round-robin over --transport (discover included).
 
 At the end it prints, per transport and per target: sent, answered,
-the rcodes, timeouts, errors and reconnects.
+the rcodes, timeouts, errors and reconnects; with --privacy, also the
+PRIVACY status of the answers and the privacy-unavailable EDEs.
+
+--privacy[=LEVEL] (or +privacy[=LEVEL], +pr[=LEVEL], as in dog) puts
+the PRIVACY EDNS(0) option on every query: strict, opportunistic or
+none. Bare means strict.
 
   tdns-traffic battery @192.0.2.1 --transport doq:1234 \
      --random-label --qtype random --count 10000 \
@@ -168,17 +173,16 @@ func batteryLoop(s *sender, ts []*target, names []string, o queryOpts,
 }
 
 func runBattery(cmd *cobra.Command, args []string) {
-	targets := append([]string(nil), targetList...)
-	var zones []string
-	for _, a := range args {
-		if t, ok := strings.CutPrefix(a, "@"); ok {
-			if t == "" {
-				log.Fatal("empty @ target")
-			}
-			targets = append(targets, t)
-		} else {
-			zones = append(zones, a)
-		}
+	at, zones, plus, err := batteryArgs(args)
+	if err != nil {
+		log.Fatal(err)
+	}
+	targets := append(append([]string(nil), targetList...), at...)
+	if err := checkPrivacyArgv(os.Args[1:]); err != nil {
+		log.Fatal(err)
+	}
+	if privacy, err = mergePrivacy(privacy, plus); err != nil {
+		log.Fatal(err)
 	}
 	if len(targets) == 0 {
 		log.Fatal("no targets: give @ADDR or -t")
@@ -217,9 +221,14 @@ func runBattery(cmd *cobra.Command, args []string) {
 		rate = limit
 	}
 	qtype, _ := parseQType(trafficQType) // checked above
-	o := queryOpts{qtype: qtype, randomLabel: randomLabelFlag}
+	o := queryOpts{qtype: qtype, randomLabel: randomLabelFlag,
+		privacy: privacy}
 	fmt.Printf("battery: %d queries at %d qps, %d targets, %d names\n",
 		count, rate, len(ts), len(names))
+	if privacy.on {
+		fmt.Printf("battery: PRIVACY option on every query, level %s\n",
+			privacy.level)
+	}
 
 	stop := make(chan struct{})
 	sig := make(chan os.Signal, 1)
