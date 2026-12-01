@@ -23,7 +23,7 @@ var RampUpCmd = &cobra.Command{
 			flag string
 			d    time.Duration
 		}{{"--rampup", rampUpDuration}, {"--rampdown", rampDownDuration}} {
-			if _, err := rampStep(maxQPS, ph.d); err != nil {
+			if _, err := rampSteps(maxQPS, ph.d); err != nil {
 				log.Fatalf("bad %s: %v", ph.flag, err)
 			}
 		}
@@ -40,11 +40,16 @@ var RampUpCmd = &cobra.Command{
 		}
 		qtype, _ := parseQType(trafficQType) // checked above
 		s := newSender(inFlightCap())
+		targets := buildTargets(targetList, names, true, s.stats)
+		if len(targets) == 0 {
+			log.Fatal("no reachable targets")
+		}
 		g := &generator{
-			s:       s,
-			targets: buildTargets(targetList, names, true, s.stats),
-			names:   names,
-			opts:    queryOpts{qtype: qtype},
+			s:             s,
+			targets:       targets,
+			names:         names,
+			opts:          queryOpts{qtype: qtype},
+			stopWhenEmpty: true,
 		}
 		logEndpoints(g.targets)
 
@@ -88,6 +93,9 @@ var DGACmd = &cobra.Command{
 		qtype, _ := parseQType(trafficQType) // checked above
 		s := newSender(inFlightCap())
 		targets := buildTargets(targetList, nil, true, s.stats)
+		if len(targets) == 0 {
+			log.Fatal("no reachable targets")
+		}
 		logEndpoints(targets)
 
 		changeDGA := time.NewTicker(5 * time.Second)
@@ -102,7 +110,10 @@ var DGACmd = &cobra.Command{
 			case <-changeDGA.C:
 				name = CurrentDGA(dgaalg, seed, basename)
 			case <-ticker.C:
-				targets = s.collect(targets)
+				// Nothing gives dga new targets.
+				if targets = s.collect(targets); len(targets) == 0 {
+					log.Fatal("no targets left: stopping")
+				}
 				sendDGAQueries(s, targets, name, qtype)
 			}
 		}

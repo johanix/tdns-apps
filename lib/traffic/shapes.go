@@ -75,9 +75,13 @@ func PeaksShape(n int) ShapeFunc {
 	}
 }
 
-// GetShape looks up a shape by name. For "peaks", use GetPeaksShape instead.
+// GetShape looks up a shape by name. "peaks" takes a count, so it is
+// not here: use PeaksShape.
 func GetShape(name string) (ShapeFunc, error) {
 	entry, ok := shapeRegistry[strings.ToLower(name)]
+	if !ok && strings.ToLower(name) == "peaks" {
+		return nil, fmt.Errorf("peaks takes a count: use PeaksShape")
+	}
 	if !ok {
 		return nil, fmt.Errorf("unknown shape %q — available: %s",
 			name, AvailableShapes())

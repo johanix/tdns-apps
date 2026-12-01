@@ -26,7 +26,6 @@ func TestParseTransports(t *testing.T) {
 		want     []transportSpec
 		discover bool
 	}{
-		{"", []transportSpec{{kindUDP, 0}}, false},
 		{"udp", []transportSpec{{kindUDP, 0}}, false},
 		{"both", []transportSpec{{kindUDP, 0}, {kindTCP, 0}}, false},
 		{"doq:8853,dot:853,udp", []transportSpec{{kindDoQ, 8853},
@@ -51,7 +50,7 @@ func TestParseTransports(t *testing.T) {
 			}
 		}
 	}
-	for _, bad := range []string{"quic", "dot:0", "dot:70000", "udp:x",
+	for _, bad := range []string{"", "quic", "dot:0", "dot:70000", "udp:x",
 		"udp,,tcp", "discover,udp", "discover:53", "h3"} {
 		if _, _, err := parseTransports(bad); err == nil {
 			t.Errorf("%q: no error", bad)

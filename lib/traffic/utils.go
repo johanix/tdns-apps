@@ -129,26 +129,38 @@ func lookupIP(name string) ([]net.IP, error) {
 	return net.LookupIP(name)
 }
 
-// rampStep returns how much the rate changes each second for a ramp
-// between 0 and top qps that lasts d. It is at least 1, so that a ramp
-// lasting longer than top seconds still ends (it then ends early).
-// A ramp under a second has no step at all and is an error.
-func rampStep(top int, d time.Duration) (int, error) {
+// rampSteps returns how many one-second steps a ramp between 0 and top
+// qps that lasts d takes: one for each second of d, but no more than
+// top, since a step changes the rate by at least 1 qps. So a ramp
+// lasts d, or ends early if d is longer than top seconds. A ramp
+// under a second is an error.
+func rampSteps(top int, d time.Duration) (int, error) {
 	secs := int(d / time.Second)
 	if secs < 1 {
 		return 0, fmt.Errorf("%v is under 1s", d)
 	}
-	step := top / secs
-	if step < 1 {
-		step = 1
+	return max(min(secs, top), 0), nil
+}
+
+// rampRates returns the rate for each of the n seconds of a ramp
+// between 0 and top. Up ends at top and down at 0, wherever top/n
+// rounds.
+func rampRates(top, n int, up bool) []int {
+	rates := make([]int, n)
+	for i := range rates {
+		k := i + 1 // up: steps 1 to n
+		if !up {
+			k = n - 1 - i // down: n-1 to 0
+		}
+		rates[i] = top * k / n
 	}
-	return step, nil
+	return rates
 }
 
 func rampUp(g *generator, duration time.Duration) {
 	fmt.Printf("Ramping up to %d qps over %v\n", maxQPS, duration)
-	step, _ := rampStep(maxQPS, duration) // checked by the caller
-	for qps := 0; qps <= maxQPS; qps += step {
+	n, _ := rampSteps(maxQPS, duration) // checked by the caller
+	for _, qps := range rampRates(maxQPS, n, true) {
 		g.second(qps)
 		time.Sleep(time.Second)
 	}
@@ -171,8 +183,8 @@ func sustain(g *generator, duration time.Duration) {
 
 func rampDown(g *generator, duration time.Duration) {
 	fmt.Printf("Ramping down to 0 qps over %v\n", duration)
-	step, _ := rampStep(maxQPS, duration) // checked by the caller
-	for qps := maxQPS; qps >= 0; qps -= step {
+	n, _ := rampSteps(maxQPS, duration) // checked by the caller
+	for _, qps := range rampRates(maxQPS, n, false) {
 		g.second(qps)
 		time.Sleep(time.Second)
 	}

@@ -50,11 +50,12 @@ func effectivePort(spec transportSpec, portFlag int) int {
 // parseTransports parses --transport: a comma-separated list of
 // name[:port] items, where both is udp,tcp, or the single word
 // discover. Duplicates are kept: doq,doq sends twice as many queries
-// over DoQ as over anything else listed once.
+// over DoQ as over anything else listed once. An empty list is an
+// error, not udp: a value that names nothing should not pass for one.
 func parseTransports(s string) (specs []transportSpec, discover bool, err error) {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if s == "" {
-		return []transportSpec{{kind: kindUDP}}, false, nil
+		return nil, false, fmt.Errorf("no transport given")
 	}
 	for _, item := range strings.Split(s, ",") {
 		item = strings.TrimSpace(item)
