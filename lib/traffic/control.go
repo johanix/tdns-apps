@@ -2,10 +2,14 @@ package traffic
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -29,6 +33,14 @@ type ControlCommand struct {
 
 	// For "run": query transport (udp, tcp, both).
 	Transport string `json:"transport,omitempty"`
+
+	// For "run": what to ask and where. An empty QType keeps the
+	// server's own. Port (0 keeps it) and the address families go
+	// with Targets: they are taken only with targets that resolve.
+	QType    string `json:"qtype,omitempty"`
+	IPv4Only bool   `json:"ipv4_only,omitempty"`
+	IPv6Only bool   `json:"ipv6_only,omitempty"`
+	Port     int    `json:"port,omitempty"`
 
 	// For "extend": additional time.
 	ExtendBy Duration `json:"extend_by,omitempty"`
@@ -62,7 +74,14 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 
 // ServerRunning checks whether a server is listening on the socket.
 func ServerRunning() bool {
-	conn, err := net.Dial("unix", SocketPath)
+	return answersAt(SocketPath)
+}
+
+// answersAt reports whether something accepts connections on the unix
+// socket at path. It connects and hangs up without sending anything;
+// the server takes that for a probe and does not log it.
+func answersAt(path string) bool {
+	conn, err := net.DialTimeout("unix", path, time.Second)
 	if err != nil {
 		return false
 	}
@@ -72,9 +91,13 @@ func ServerRunning() bool {
 
 // SendCommand sends a control command to a running server and returns the response.
 func SendCommand(cmd ControlCommand) (*ControlResponse, error) {
-	conn, err := net.Dial("unix", SocketPath)
+	return sendCommandTo(SocketPath, cmd)
+}
+
+func sendCommandTo(path string, cmd ControlCommand) (*ControlResponse, error) {
+	conn, err := net.Dial("unix", path)
 	if err != nil {
-		return nil, fmt.Errorf("no server running (cannot connect to %s): %v", SocketPath, err)
+		return nil, fmt.Errorf("no server running (cannot connect to %s): %v", path, err)
 	}
 	defer conn.Close()
 
@@ -93,48 +116,135 @@ func SendCommand(cmd ControlCommand) (*ControlResponse, error) {
 	return &resp, nil
 }
 
+// extendReq asks the run loop for more time. The loop answers on
+// reply, since only it knows the limit and how much of it is left.
+type extendReq struct {
+	by    time.Duration
+	reply chan ControlResponse
+}
+
+// extendWait is how long an extend waits for the run loop to take it.
+var extendWait = 3 * time.Second
+
 // controlServer is the server-side state that handles incoming commands.
 type controlServer struct {
 	listener net.Listener
 
-	// Channels for communicating with the run loop.
+	// lock is held for as long as the server runs: whoever holds it
+	// owns the socket. See listenControl.
+	lock *os.File
+
+	// Channels for communicating with the run loop. extendCh is
+	// unbuffered: an extend the loop has taken is one it answers at
+	// once, and one it has not taken is not applied.
 	stopCh     chan struct{}
-	extendCh   chan time.Duration
+	extendCh   chan extendReq
 	reconfigCh chan ControlCommand
+
+	// stopOnce closes stopCh: two stop commands may arrive at once,
+	// and a second close would panic.
+	stopOnce sync.Once
 }
 
-func newControlServer(stopCh chan struct{}, extendCh chan time.Duration, reconfigCh chan ControlCommand) (*controlServer, error) {
-	// Clean up stale socket.
-	os.Remove(SocketPath)
+// errSocketInUse is returned by newControlServer when another process
+// holds the control socket.
+var errSocketInUse = errors.New("in use by another tdns-traffic")
 
-	listener, err := net.Listen("unix", SocketPath)
+func newControlServer(stopCh chan struct{}, extendCh chan extendReq, reconfigCh chan ControlCommand) (*controlServer, error) {
+	return listenControl(SocketPath, stopCh, extendCh, reconfigCh)
+}
+
+// listenControl takes the unix socket at path, or refuses with
+// errSocketInUse. Taking it is one step: a lock on path+".lock", held
+// until close, decides who owns the socket. Of two runs starting at
+// once one gets it, and the other neither listens nor removes the
+// socket the first has just made. A socket file the lock holder finds
+// is stale and is replaced, unless something answers on it (a
+// tdns-traffic from before the lock).
+func listenControl(path string, stopCh chan struct{}, extendCh chan extendReq,
+	reconfigCh chan ControlCommand) (*controlServer, error) {
+	lock, err := lockControl(path)
 	if err != nil {
-		return nil, fmt.Errorf("cannot listen on %s: %v", SocketPath, err)
+		return nil, err
+	}
+	if answersAt(path) {
+		lock.Close()
+		return nil, fmt.Errorf("%s: %w", path, errSocketInUse)
+	}
+	os.Remove(path)
+
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("cannot listen on %s: %v", path, err)
 	}
 
 	return &controlServer{
 		listener:   listener,
+		lock:       lock,
 		stopCh:     stopCh,
 		extendCh:   extendCh,
 		reconfigCh: reconfigCh,
 	}, nil
 }
 
-func (cs *controlServer) serve() {
-	defer cs.listener.Close()
-	defer os.Remove(SocketPath)
+// lockControl takes the lock that guards the socket at path, without
+// waiting. The kernel drops it when the process dies, so a run that
+// was killed leaves no lock behind; the lock file itself stays, for
+// any user's next run to take.
+//
+// The directory may be anyone's (/tmp), so the file may not be one
+// this created: a symlink is not followed, O_NONBLOCK keeps a FIFO
+// from hanging the open, and anything but a regular file is refused.
+func lockControl(path string) (*os.File, error) {
+	f, err := os.OpenFile(path+".lock", os.O_RDONLY|os.O_CREATE|
+		syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0644)
+	if err != nil {
+		return nil, fmt.Errorf("control lock: %v", err)
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("control lock %s.lock: not a regular file",
+			path)
+	}
+	// Readable by all whatever the umask, so that another user's run
+	// can take it after this one. Fails, harmlessly, if not ours.
+	_ = f.Chmod(0644)
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%s: %w", path, errSocketInUse)
+		}
+		return nil, fmt.Errorf("control lock %s.lock: %v", path, err)
+	}
+	return f, nil
+}
 
+// serve accepts connections until close. An accept that fails for any
+// other reason (out of descriptors, say) is retried: a server that
+// stopped listening could no longer be stopped.
+func (cs *controlServer) serve() {
 	for {
 		conn, err := cs.listener.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
 		if err != nil {
-			return // listener closed
+			log.Printf("control: accept: %v", err)
+			time.Sleep(100 * time.Millisecond)
+			continue
 		}
 		go cs.handleConn(conn)
 	}
 }
 
+// close closes the listener, which removes the socket file, and then
+// drops the lock. In that order the file removed is this server's: no
+// other run can make its own until the lock is free.
 func (cs *controlServer) close() {
 	cs.listener.Close()
+	cs.lock.Close()
 }
 
 func (cs *controlServer) handleConn(conn net.Conn) {
@@ -144,7 +254,11 @@ func (cs *controlServer) handleConn(conn net.Conn) {
 	var cmd ControlCommand
 	dec := json.NewDecoder(conn)
 	if err := dec.Decode(&cmd); err != nil {
-		log.Printf("Control: bad command: %v", err)
+		// A clean EOF before any bytes is a probe (ServerRunning),
+		// not a bad command.
+		if !errors.Is(err, io.EOF) {
+			log.Printf("Control: bad command: %v", err)
+		}
 		return
 	}
 
@@ -154,16 +268,23 @@ func (cs *controlServer) handleConn(conn net.Conn) {
 	case "stop":
 		resp = ControlResponse{OK: true, Message: "Shutting down."}
 		json.NewEncoder(conn).Encode(resp)
-		close(cs.stopCh)
+		cs.stopOnce.Do(func() { close(cs.stopCh) })
 		return
 
 	case "extend":
 		d := time.Duration(cmd.ExtendBy)
 		if d <= 0 {
 			resp = ControlResponse{OK: false, Message: "extend_by must be positive"}
-		} else {
-			cs.extendCh <- d
-			resp = ControlResponse{OK: true, Message: fmt.Sprintf("Extended by %v.", d)}
+			break
+		}
+		req := extendReq{by: d, reply: make(chan ControlResponse, 1)}
+		select {
+		case cs.extendCh <- req:
+			// Taken, so applied: the loop answers at once.
+			resp = <-req.reply
+		case <-time.After(extendWait):
+			resp = ControlResponse{OK: false,
+				Message: "not extended: run loop busy; try again"}
 		}
 
 	case "run":

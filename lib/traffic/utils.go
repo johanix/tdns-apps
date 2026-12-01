@@ -6,7 +6,7 @@ import (
 	"log"
 	"math/rand"
 	"net"
-	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,6 +25,7 @@ var rampDownDuration time.Duration
 var cycleDuration time.Duration
 var ipv4Only bool
 var ipv6Only bool
+var trafficPort int
 
 // weightedQTypes defines the pool and relative weights for --qtype=random.
 // The weights produce a realistic-looking distribution where common types
@@ -79,40 +80,88 @@ func pickQType() uint16 {
 	return weightedQTypePool[rand.Intn(len(weightedQTypePool))]
 }
 
+// checkQueryFlags fails on query flags that would otherwise only fail
+// later: in a running server that is being reconfigured, or mid-run.
+func checkQueryFlags() {
+	if ipv4Only && ipv6Only {
+		log.Fatal("cannot use both -4 and -6")
+	}
+	if _, err := parseQType(trafficQType); err != nil {
+		log.Fatalf("bad --qtype: %v", err)
+	}
+	if trafficPort < 1 || trafficPort > 65535 {
+		log.Fatalf("bad --port %d: want 1-65535", trafficPort)
+	}
+	if _, err := parseTransport(trafficTransport); err != nil {
+		log.Fatalf("bad --transport: %v", err)
+	}
+	if err := checkMax(maxQPS); err != nil {
+		log.Fatalf("bad --max %v", err)
+	}
+}
+
+// checkMax checks a --max value. A negative one used to be taken,
+// and the run then sent nothing.
+func checkMax(n int) error {
+	if n < 0 {
+		return fmt.Errorf("%d: want 0 or more", n)
+	}
+	return nil
+}
+
+// parseTransport checks a --transport value and returns it in lower
+// case: makeClients would take anything else for udp.
+func parseTransport(s string) (string, error) {
+	switch t := strings.ToLower(strings.TrimSpace(s)); t {
+	case "udp", "tcp", "both":
+		return t, nil
+	}
+	return "", fmt.Errorf("%q: want udp, tcp or both", s)
+}
+
 // makeClients returns one or two dns.Clients based on the --transport
 // flag. For "udp" or "tcp" it returns a single client; for "both" it
 // returns two (one UDP, one TCP). Callers round-robin across the slice.
 func makeClients(transport string) []*dns.Client {
 	switch strings.ToLower(transport) {
 	case "tcp":
-		return []*dns.Client{{Net: "tcp"}}
+		return []*dns.Client{{Net: "tcp", Timeout: queryTimeout}}
 	case "both":
-		return []*dns.Client{{Net: "udp"}, {Net: "tcp"}}
+		return []*dns.Client{
+			{Net: "udp", Timeout: queryTimeout},
+			{Net: "tcp", Timeout: queryTimeout},
+		}
 	default:
-		return []*dns.Client{{Net: "udp"}}
+		return []*dns.Client{{Net: "udp", Timeout: queryTimeout}}
 	}
 }
 
 func getNames() []string {
+	src := viper.GetStringSlice("traffic.names")
 	if trafficQName != "" {
-		return []string{trafficQName}
+		src = []string{trafficQName}
 	}
-	return viper.GetStringSlice("traffic.names")
+	names := make([]string, 0, len(src))
+	for _, n := range src {
+		names = append(names, dns.Fqdn(n))
+	}
+	return names
 }
 
 // resolveTargets expands each target (IP or hostname) into one or more
-// "ip:53" addresses. Each address is probed once with a query matching
-// what the generator will actually send (same qname, same qtype). The
-// probe is informational only — addresses are kept in the returned list
-// regardless of the probe outcome, so transient failures or firewall
-// quirks at startup do not silently remove an entire address family.
+// "ip:port" addresses, port being --port. Each address is probed once
+// with a query matching what the generator will actually send (same
+// qname, same qtype, same port). The probe is informational only —
+// addresses are kept in the returned list regardless of the probe
+// outcome, so transient failures or firewall quirks at startup do not
+// silently remove an entire address family.
 func resolveTargets(targets, names []string) []string {
 	if ipv4Only && ipv6Only {
 		log.Fatal("Cannot specify both -4 and -6")
 	}
 
 	// Pick a representative qname/qtype for the probe. These match what
-	// sendQueries will use for real traffic, so a working probe implies
+	// the sender will use for real traffic, so a working probe implies
 	// the actual workload will be accepted too.
 	probeName := "."
 	if len(names) > 0 {
@@ -128,7 +177,8 @@ func resolveTargets(targets, names []string) []string {
 	}
 
 	var resolved []string
-	client := new(dns.Client)
+	client := &dns.Client{Timeout: queryTimeout}
+	port := strconv.Itoa(trafficPort)
 	for _, target := range targets {
 		ips, err := net.LookupIP(target)
 		if err != nil {
@@ -146,7 +196,7 @@ func resolveTargets(targets, names []string) []string {
 				log.Printf("Skipping %s (--ipv6 set)", ip)
 				continue
 			}
-			address := net.JoinHostPort(ip.String(), "53")
+			address := net.JoinHostPort(ip.String(), port)
 			m := new(dns.Msg)
 			m.SetQuestion(probeName, probeType)
 			_, _, err := client.Exchange(m, address)
@@ -163,16 +213,44 @@ func resolveTargets(targets, names []string) []string {
 	return resolved
 }
 
-func rampUp(targets, names []string, clients []*dns.Client, duration time.Duration) {
+// rampSteps returns how many one-second steps a ramp between 0 and top
+// qps that lasts d takes: one for each second of d, but no more than
+// top, since a step changes the rate by at least 1 qps. So a ramp
+// lasts d, or ends early if d is longer than top seconds. A ramp
+// under a second is an error.
+func rampSteps(top int, d time.Duration) (int, error) {
+	secs := int(d / time.Second)
+	if secs < 1 {
+		return 0, fmt.Errorf("%v is under 1s", d)
+	}
+	return max(min(secs, top), 0), nil
+}
+
+// rampRates returns the rate for each of the n seconds of a ramp
+// between 0 and top. Up ends at top and down at 0, wherever top/n
+// rounds.
+func rampRates(top, n int, up bool) []int {
+	rates := make([]int, n)
+	for i := range rates {
+		k := i + 1 // up: steps 1 to n
+		if !up {
+			k = n - 1 - i // down: n-1 to 0
+		}
+		rates[i] = top * k / n
+	}
+	return rates
+}
+
+func rampUp(g *generator, duration time.Duration) {
 	fmt.Printf("Ramping up to %d qps over %v\n", maxQPS, duration)
-	step := maxQPS / int(duration.Seconds())
-	for qps := 0; qps <= maxQPS; qps += step {
-		targets = sendQueries(targets, names, qps, clients)
+	n, _ := rampSteps(maxQPS, duration) // checked by the caller
+	for _, qps := range rampRates(maxQPS, n, true) {
+		g.second(qps)
 		time.Sleep(time.Second)
 	}
 }
 
-func sustain(targets, names []string, clients []*dns.Client, duration time.Duration) {
+func sustain(g *generator, duration time.Duration) {
 	fmt.Printf("Sustaining traffic at %d qps for %v\n", maxQPS, duration)
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -180,55 +258,20 @@ func sustain(targets, names []string, clients []*dns.Client, duration time.Durat
 	for {
 		select {
 		case <-ticker.C:
-			targets = sendQueries(targets, names, maxQPS, clients)
+			g.second(maxQPS)
 		case <-timeout:
 			return
 		}
 	}
 }
 
-func rampDown(targets, names []string, clients []*dns.Client, duration time.Duration) {
+func rampDown(g *generator, duration time.Duration) {
 	fmt.Printf("Ramping down to 0 qps over %v\n", duration)
-	step := maxQPS / int(duration.Seconds())
-	for qps := maxQPS; qps >= 0; qps -= step {
-		targets = sendQueries(targets, names, qps, clients)
+	n, _ := rampSteps(maxQPS, duration) // checked by the caller
+	for _, qps := range rampRates(maxQPS, n, false) {
+		g.second(qps)
 		time.Sleep(time.Second)
 	}
-}
-
-func sendQueries(targets, names []string, qps int, clients []*dns.Client) []string {
-	qtype, err := parseQType(trafficQType)
-	if err != nil {
-		log.Fatal(err)
-	}
-	randomType := strings.EqualFold(strings.TrimSpace(trafficQType), "random")
-	log.Printf("Sending %d qps to each of %d targets: %v", qps, len(targets), targets)
-	for _, target := range targets {
-		for _, name := range names {
-			go func(target, name string) {
-				for i := 0; i < qps; i++ {
-					m := new(dns.Msg)
-					qt := qtype
-					if randomType {
-						qt = pickQType()
-					}
-					m.SetQuestion(dns.Fqdn(name), qt)
-					client := clients[i%len(clients)]
-					_, _, err := client.Exchange(m, target)
-					if err != nil {
-						log.Printf("Error querying %s: %v", target, err)
-						if strings.Contains(err.Error(), "no route to host") {
-							log.Printf("No route to host, removing target %s from list", target)
-							targets = slices.Delete(targets, slices.Index(targets, target), slices.Index(targets, target)+1)
-							log.Printf("New target list: %v", targets)
-						}
-					}
-				}
-			}(target, name)
-		}
-	}
-	// remove any targets that are no longer reachable
-	return targets
 }
 
 var currentnum int
@@ -253,16 +296,22 @@ func CurrentDGA(dgaalg, seed, basename string) string {
 	return name + "." + basename
 }
 
-func sendDGAQueries(targets []string, name string, clients []*dns.Client) {
-	for _, target := range targets {
-		fmt.Printf("Querying %s for %s\n", target, name)
-		//		m := new(dns.Msg)
-		//		m.SetQuestion(dns.Fqdn(name), dns.TypeA)
-		//		_, _, err := client.Exchange(m, target)
-		//		if err != nil {
-		//			log.Printf("Error querying %s: %v", target, err)
-		//		}
+// sendDGAQueries sends one query for name to each target, without
+// waiting for the answers.
+func sendDGAQueries(s *sender, targets []string, name string,
+	qtype uint16, clients []*dns.Client) {
+	qt := dns.TypeToString[qtype]
+	if qtype == 0 {
+		qt = "random"
 	}
+	log.Printf("dga: %s %s to %d targets", name, qt, len(targets))
+	s.pace(time.Now(), plan{
+		targets: targets,
+		names:   []string{name},
+		qps:     1,
+		clients: clients,
+		qtype:   qtype,
+	})
 }
 
 func ParseDGA(dgaalg string) (string, error) {
