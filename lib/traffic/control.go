@@ -31,16 +31,32 @@ type ControlCommand struct {
 	Names           []string `json:"names,omitempty"`
 	RandomPrefixPct int      `json:"random_prefix_pct,omitempty"`
 
-	// For "run": query transport (udp, tcp, both).
-	Transport string `json:"transport,omitempty"`
+	// For "run": a random label on every query (--random-label). The
+	// names already carry --zones and --labels-file.
+	RandomLabel bool `json:"random_label,omitempty"`
+
+	// For "run": the --transport list, and how to connect. An empty
+	// Transport, DoHPath or zero Conns keeps the server's own. Like
+	// Port and the families, they go with Targets: they are taken
+	// only with targets that resolve.
+	Transport  string `json:"transport,omitempty"`
+	Conns      int    `json:"conns,omitempty"`
+	TLSVerify  bool   `json:"tls_verify,omitempty"`
+	ServerName string `json:"server_name,omitempty"`
+	DoHPath    string `json:"doh_path,omitempty"`
+	DDRStrict  bool   `json:"ddr_strict,omitempty"`
 
 	// For "run": what to ask and where. An empty QType keeps the
-	// server's own. Port (0 keeps it) and the address families go
-	// with Targets: they are taken only with targets that resolve.
+	// server's own. Port (0: each transport's own) and the address
+	// families go with Targets: they are taken only with targets
+	// that resolve.
 	QType    string `json:"qtype,omitempty"`
 	IPv4Only bool   `json:"ipv4_only,omitempty"`
 	IPv6Only bool   `json:"ipv6_only,omitempty"`
 	Port     int    `json:"port,omitempty"`
+
+	// For "run": the --max-qps ceiling. Always taken: 0 removes it.
+	QPSCeiling int `json:"qps_ceiling"`
 
 	// For "extend": additional time.
 	ExtendBy Duration `json:"extend_by,omitempty"`
@@ -144,6 +160,13 @@ type controlServer struct {
 	// stopOnce closes stopCh: two stop commands may arrive at once,
 	// and a second close would panic.
 	stopOnce sync.Once
+
+	// runMu orders the reconfigures, and sentCeiling is the
+	// --max-qps they leave the run with. A reply says how the
+	// ceiling moves from there: the limiter may not have taken the
+	// reconfigures still queued for the loop.
+	runMu       sync.Mutex
+	sentCeiling int
 }
 
 // errSocketInUse is returned by newControlServer when another process
@@ -180,11 +203,12 @@ func listenControl(path string, stopCh chan struct{}, extendCh chan extendReq,
 	}
 
 	return &controlServer{
-		listener:   listener,
-		lock:       lock,
-		stopCh:     stopCh,
-		extendCh:   extendCh,
-		reconfigCh: reconfigCh,
+		listener:    listener,
+		lock:        lock,
+		stopCh:      stopCh,
+		extendCh:    extendCh,
+		reconfigCh:  reconfigCh,
+		sentCeiling: ceiling.limit(),
 	}, nil
 }
 
@@ -288,8 +312,20 @@ func (cs *controlServer) handleConn(conn net.Conn) {
 		}
 
 	case "run":
+		msg := "Reconfigured."
+		// A reconfigure takes every value, the ceiling too: say so
+		// when that lifts or moves it, since forgetting --max-qps is
+		// how a client gets itself blocked.
+		cs.runMu.Lock()
+		old, now := cs.sentCeiling, max(cmd.QPSCeiling, 0)
+		cs.sentCeiling = now
 		cs.reconfigCh <- cmd
-		resp = ControlResponse{OK: true, Message: "Reconfigured."}
+		cs.runMu.Unlock()
+		if old != now {
+			msg += fmt.Sprintf(" max-qps %s -> %s.",
+				ceilingString(old), ceilingString(now))
+		}
+		resp = ControlResponse{OK: true, Message: msg}
 
 	case "status":
 		resp = ControlResponse{OK: true, Message: "Running."}
@@ -299,4 +335,12 @@ func (cs *controlServer) handleConn(conn net.Conn) {
 	}
 
 	json.NewEncoder(conn).Encode(resp)
+}
+
+// ceilingString shows a --max-qps value.
+func ceilingString(n int) string {
+	if n <= 0 {
+		return "none"
+	}
+	return fmt.Sprint(n)
 }

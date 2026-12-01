@@ -38,19 +38,20 @@ var RampUpCmd = &cobra.Command{
 		if len(names) == 0 {
 			log.Fatal("No qnames specified (use --qname or config)")
 		}
-		targets := resolveTargets(targetList, names)
+		qtype, _ := parseQType(trafficQType) // checked above
+		s := newSender(inFlightCap())
+		targets := buildTargets(targetList, names, true, s.stats)
 		if len(targets) == 0 {
 			log.Fatal("no reachable targets")
 		}
-		qtype, _ := parseQType(trafficQType) // checked above
 		g := &generator{
-			s:             newSender(inFlightCap()),
+			s:             s,
 			targets:       targets,
 			names:         names,
-			clients:       makeClients(trafficTransport),
-			qtype:         qtype,
+			opts:          queryOpts{qtype: qtype},
 			stopWhenEmpty: true,
 		}
+		logEndpoints(g.targets)
 
 		zeroQPSDuration := cycleDuration - totalPhaseDuration
 		log.Printf("Zero QPS period between cycles: %v", zeroQPSDuration)
@@ -89,13 +90,13 @@ var DGACmd = &cobra.Command{
 			log.Fatalf("md5+time: --seed must be at least 16 characters")
 		}
 
-		targets := resolveTargets(targetList, nil)
+		qtype, _ := parseQType(trafficQType) // checked above
+		s := newSender(inFlightCap())
+		targets := buildTargets(targetList, nil, true, s.stats)
 		if len(targets) == 0 {
 			log.Fatal("no reachable targets")
 		}
-		clients := makeClients(trafficTransport)
-		qtype, _ := parseQType(trafficQType) // checked above
-		s := newSender(inFlightCap())
+		logEndpoints(targets)
 
 		changeDGA := time.NewTicker(5 * time.Second)
 		defer changeDGA.Stop()
@@ -113,7 +114,7 @@ var DGACmd = &cobra.Command{
 				if targets = s.collect(targets); len(targets) == 0 {
 					log.Fatal("no targets left: stopping")
 				}
-				sendDGAQueries(s, targets, name, qtype, clients)
+				sendDGAQueries(s, targets, name, qtype)
 			}
 		}
 	},
@@ -127,7 +128,8 @@ var seed, basename, dgaalg string
 // binary is called tdns-traffic, so its subcommands are `run`, `stop` and so
 // on, not `traffic run`.
 func Commands() []*cobra.Command {
-	return []*cobra.Command{RunCmd, StopCmd, ExtendCmd, StatusCmd, RampUpCmd, DGACmd}
+	return []*cobra.Command{RunCmd, StopCmd, ExtendCmd, StatusCmd, RampUpCmd,
+		DGACmd, BatteryCmd}
 }
 
 // RegisterFlags attaches the flags shared by every command above to fs, which
@@ -137,7 +139,8 @@ func Commands() []*cobra.Command {
 // flags merely by being linked cannot be used twice, cannot be tested without
 // global state, and forces its own opinion about which command owns them.
 func RegisterFlags(fs *pflag.FlagSet) {
-	fs.IntVarP(&maxQPS, "max", "m", 1000, "Maximum queries per second per target, over all qnames")
+	fs.IntVarP(&maxQPS, "max", "m", 1000, "The shape's top, in qps per target over\nall qnames. A ceiling is --max-qps,\nnot this")
+	fs.IntVar(&qpsCeiling, "max-qps", 0, "Hard ceiling, qps for the whole process:\nall targets, transports and qnames,\ndiscovery included. Overrides --max, the\nshape and --rate (default 0: none)")
 	fs.StringVarP(&trafficQName, "qname", "", "", "Domain name to query for")
 	fs.StringVarP(&trafficQType, "qtype", "", "A", "RR type to query for (A, AAAA, NS, MX, ...; or 'random' for a mix)")
 	fs.StringSliceVarP(&targetList, "targets", "t", []string{}, "List of target IPs or domain names")
@@ -147,8 +150,13 @@ func RegisterFlags(fs *pflag.FlagSet) {
 	fs.DurationVarP(&cycleDuration, "cycle", "", 120*time.Second, "Total duration of a cycle")
 	fs.BoolVarP(&ipv4Only, "ipv4", "4", false, "Only send queries over IPv4 (like dig -4)")
 	fs.BoolVarP(&ipv6Only, "ipv6", "6", false, "Only send queries over IPv6 (like dig -6)")
-	fs.StringVar(&trafficTransport, "transport", "udp", "Query transport: udp (default), tcp, or both")
-	fs.IntVar(&trafficPort, "port", 53, "Port to send queries to on every target")
+	fs.StringVar(&trafficTransport, "transport", "udp", "name[:port],... of udp, tcp, dot, doq,\ndoh (both: udp,tcp), used round-robin:\ne.g. doq:8853,dot,udp. Or discover: use\nwhat it offers (SVCB)")
+	fs.IntVar(&trafficPort, "port", 0, "Port for transports without their own\n(default: 53 udp/tcp, 853 dot/doq, 443\ndoh)")
+	fs.IntVar(&connsPerTarget, "conns", 1, "Connections per target and transport\n(tcp, dot, doq, doh)")
+	fs.BoolVar(&tlsVerify, "tls-verify", false, "Verify TLS certificates (default: no,\nfor load by address)")
+	fs.StringVar(&serverName, "server-name", "", "TLS name (SNI, and the name verified)\nfor targets given as addresses")
+	fs.StringVar(&dohPath, "doh-path", "/dns-query", "DoH path to POST to")
+	fs.BoolVar(&ddrStrict, "ddr-strict", false, "discover via resolver.arpa: refuse\nendpoints neither verified nor\nopportunistic")
 
 	DGACmd.Flags().StringVarP(&seed, "seed", "S", "", "Seed for md5+time (at least 16 characters)")
 	DGACmd.Flags().StringVarP(&dgaalg, "alg", "A", "", "DGA algorithm (md5+time or linear)")
@@ -161,4 +169,12 @@ func RegisterFlags(fs *pflag.FlagSet) {
 	RunCmd.Flags().BoolVar(&serverMode, "server", false, "Run as a background server (detach from terminal)")
 	RunCmd.Flags().StringVar(&logFile, "logfile", "", "Log file (default: stderr; useful with --server)")
 	RunCmd.Flags().DurationVar(&maxTime, "maxtime", 0, "Maximum run time (required for --server, e.g. 30m, 2h)")
+	RunCmd.Flags().StringSliceVar(&zonesFlag, "zones", nil, "Zones to query under, comma-separated,\ninstead of --qname, --qname-file or the\nconfig")
+
+	for _, c := range []*cobra.Command{RunCmd, BatteryCmd} {
+		c.Flags().BoolVar(&randomLabelFlag, "random-label", false, "A random leftmost label on every query")
+		c.Flags().StringVar(&labelsFile, "labels-file", "", "Labels, one per line, each put on every\nzone (or qname)")
+	}
+	BatteryCmd.Flags().IntVar(&batteryCount, "count", 0, "Total queries (default: one pass over\nthe --labels-file names at each target,\nelse 1000)")
+	BatteryCmd.Flags().IntVar(&batteryRate, "rate", 100, "Queries per second over all targets,\nnever over --max-qps")
 }

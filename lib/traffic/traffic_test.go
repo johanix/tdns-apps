@@ -89,26 +89,36 @@ func newRecorder(expect int) *recorder {
 	return r
 }
 
-func (r *recorder) exchange(c *dns.Client, m *dns.Msg, addr string) error {
+func (r *recorder) exchange(ep *endpoint, m *dns.Msg) (*dns.Msg, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.count[addr] == nil {
-		r.count[addr] = map[string]int{}
+	if r.count[ep.addr] == nil {
+		r.count[ep.addr] = map[string]int{}
 	}
-	r.count[addr][m.Question[0].Name]++
+	r.count[ep.addr][m.Question[0].Name]++
 	r.at = append(r.at, time.Now())
 	r.wg.Done()
-	return nil
+	return new(dns.Msg).SetReply(m), nil
+}
+
+// testTargets makes a target with one UDP endpoint of each address,
+// keyed by the address itself.
+func testTargets(addrs ...string) []*target {
+	var ts []*target
+	for _, a := range addrs {
+		ts = append(ts, &target{key: a, eps: []*endpoint{
+			{kind: kindUDP, addr: a, host: a, st: &epStats{}}}})
+	}
+	return ts
 }
 
 func testPlan(targets, names []string, qps, rot int) plan {
 	return plan{
-		targets: targets,
-		names:   names,
-		qps:     qps,
-		rot:     rot,
-		clients: makeClients("udp"),
-		qtype:   dns.TypeA,
+		targets:   testTargets(targets...),
+		names:     names,
+		qps:       qps,
+		rot:       rot,
+		queryOpts: queryOpts{qtype: dns.TypeA},
 	}
 }
 
@@ -148,8 +158,7 @@ func TestNameRotationCarriesAcrossSeconds(t *testing.T) {
 		t.Errorf("rot 2, qps 4: got %v, want c twice, a and b once", got)
 	}
 
-	g := &generator{s: newSender(1), names: names, rot: 2,
-		clients: makeClients("udp")}
+	g := &generator{s: newSender(1), names: names, rot: 2}
 	g.second(0) // sends nothing, but moves the rotation
 	if g.rot != 2 {
 		t.Errorf("rot after 0 qps = %d, want 2", g.rot)
@@ -198,12 +207,12 @@ func TestPaceDoesNotWaitAndStopsAtTheCap(t *testing.T) {
 	var mu sync.Mutex
 	started := 0
 	s := newSender(5)
-	s.exchange = func(c *dns.Client, m *dns.Msg, addr string) error {
+	s.exchange = func(ep *endpoint, m *dns.Msg) (*dns.Msg, error) {
 		mu.Lock()
 		started++
 		mu.Unlock()
 		<-release
-		return nil
+		return nil, errTimeout
 	}
 	done := make(chan struct{})
 	var sent, skipped int
@@ -227,23 +236,24 @@ func TestPaceDoesNotWaitAndStopsAtTheCap(t *testing.T) {
 // owns the list, at the next second, while pacers are still sending to
 // the old list. Run with -race.
 func TestUnreachableTargetsAreDroppedWithoutARace(t *testing.T) {
-	targets := []string{"192.0.2.1:53", "192.0.2.2:53", "192.0.2.3:53"}
-	orig := append([]string(nil), targets...)
+	targets := testTargets("192.0.2.1:53", "192.0.2.2:53", "192.0.2.3:53")
+	orig := append([]*target(nil), targets...)
 	s := newSender(1000)
 	noRoute := errors.New("dial udp 192.0.2.2:53: connect: no route to host")
-	s.exchange = func(c *dns.Client, m *dns.Msg, addr string) error {
-		if addr == "192.0.2.2:53" {
-			return noRoute
+	s.exchange = func(ep *endpoint, m *dns.Msg) (*dns.Msg, error) {
+		if ep.addr == "192.0.2.2:53" {
+			return nil, noRoute
 		}
-		return nil
+		return new(dns.Msg).SetReply(m), nil
 	}
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.pace(time.Now().Add(-time.Second),
-				testPlan(targets, []string{"a.example."}, 50, 0))
+			s.pace(time.Now().Add(-time.Second), plan{targets: targets,
+				names: []string{"a.example."}, qps: 50,
+				queryOpts: queryOpts{qtype: dns.TypeA}})
 		}()
 	}
 	cur := targets
@@ -255,11 +265,14 @@ func TestUnreachableTargetsAreDroppedWithoutARace(t *testing.T) {
 	cur = s.collect(cur)
 
 	want := []string{"192.0.2.1:53", "192.0.2.3:53"}
-	if strings.Join(cur, " ") != strings.Join(want, " ") {
-		t.Errorf("targets = %v, want %v", cur, want)
+	if got := targetKeys(cur); strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("targets = %v, want %v", got, want)
 	}
-	if strings.Join(targets, " ") != strings.Join(orig, " ") {
-		t.Errorf("collect changed the slice it was given: %v", targets)
+	for i := range targets {
+		if targets[i] != orig[i] {
+			t.Errorf("collect changed the slice it was given: %v",
+				targetKeys(targets))
+		}
 	}
 }
 
@@ -356,18 +369,18 @@ func TestRampLastsItsPhase(t *testing.T) {
 	}
 }
 
+// An unknown --transport is an error, not udp; a list and discover
+// are fine (TestParseTransports has the details).
 func TestTransportIsChecked(t *testing.T) {
-	for in, want := range map[string]string{
-		"udp": "udp", "TCP": "tcp", " both ": "both",
-	} {
-		if got, err := parseTransport(in); err != nil || got != want {
-			t.Errorf("parseTransport(%q) = %q, %v; want %q",
-				in, got, err, want)
+	for _, in := range []string{"udp", "TCP", " both ", "tcp,udp",
+		"doq:8853,dot,udp", "discover"} {
+		if _, _, err := parseTransports(in); err != nil {
+			t.Errorf("parseTransports(%q): %v", in, err)
 		}
 	}
-	for _, in := range []string{"", "quic", "tcp,udp"} {
-		if _, err := parseTransport(in); err == nil {
-			t.Errorf("parseTransport(%q): no error", in)
+	for _, in := range []string{"", " ", "quic", "discover,udp"} {
+		if _, _, err := parseTransports(in); err == nil {
+			t.Errorf("parseTransports(%q): no error", in)
 		}
 	}
 }
@@ -377,8 +390,10 @@ func TestTransportIsChecked(t *testing.T) {
 func TestReconfigureCarriesQueryFlags(t *testing.T) {
 	saved := []any{trafficQType, ipv4Only, ipv6Only, trafficPort,
 		shapeName, peakCount, maxQPS, cycleDuration, trafficTransport,
-		targetList, randomPrefixPct}
+		targetList, randomPrefixPct, qpsCeiling}
 	defer func() {
+		qpsCeiling = saved[11].(int)
+		ceiling.set(qpsCeiling)
 		trafficQType = saved[0].(string)
 		ipv4Only, ipv6Only = saved[1].(bool), saved[2].(bool)
 		trafficPort = saved[3].(int)
@@ -394,6 +409,7 @@ func TestReconfigureCarriesQueryFlags(t *testing.T) {
 	cycleDuration, trafficTransport = time.Minute, "udp"
 	targetList = []string{"127.0.0.1"}
 	trafficQType, ipv4Only, ipv6Only, trafficPort = "MX", true, false, 5399
+	qpsCeiling = 800
 
 	b, err := json.Marshal(reconfigCommand([]string{"a.example."}))
 	if err != nil {
@@ -405,11 +421,12 @@ func TestReconfigureCarriesQueryFlags(t *testing.T) {
 	}
 
 	// The server side, started with other values.
-	trafficQType, ipv4Only, trafficPort = "A", false, 53
-	g := &generator{s: newSender(1), qtype: dns.TypeA}
+	trafficQType, ipv4Only, trafficPort, qpsCeiling = "A", false, 53, 0
+	ceiling.set(0)
+	g := &generator{s: newSender(1), opts: queryOpts{qtype: dns.TypeA}}
 	applyReconfig(g, c)
-	if trafficQType != "MX" || g.qtype != dns.TypeMX {
-		t.Errorf("qtype %s/%d, want MX", trafficQType, g.qtype)
+	if trafficQType != "MX" || g.opts.qtype != dns.TypeMX {
+		t.Errorf("qtype %s/%d, want MX", trafficQType, g.opts.qtype)
 	}
 	if !ipv4Only || ipv6Only {
 		t.Errorf("-4 %v -6 %v, want -4 only", ipv4Only, ipv6Only)
@@ -417,8 +434,14 @@ func TestReconfigureCarriesQueryFlags(t *testing.T) {
 	if trafficPort != 5399 {
 		t.Errorf("port %d, want 5399", trafficPort)
 	}
-	if len(g.targets) != 1 || g.targets[0] != "127.0.0.1:5399" {
-		t.Errorf("targets %v, want [127.0.0.1:5399]", g.targets)
+	if len(g.targets) != 1 || len(g.targets[0].eps) != 1 ||
+		g.targets[0].eps[0].label() != "udp 127.0.0.1:5399" {
+		t.Errorf("targets %v, want udp 127.0.0.1:5399",
+			targetKeys(g.targets))
+	}
+	if qpsCeiling != 800 || ceiling.limit() != 800 {
+		t.Errorf("max-qps %d, ceiling %d, want 800", qpsCeiling,
+			ceiling.limit())
 	}
 	if maxQPS != 700 || shapeName != "sine" {
 		t.Errorf("max %d shape %s, want 700 sine", maxQPS, shapeName)
@@ -444,9 +467,9 @@ func TestBadReconfigureKeepsOldValues(t *testing.T) {
 	shapeName, peakCount, trafficTransport = "peaks", 2, "tcp"
 	trafficPort, randomPrefixPct = 5300, 10
 	ipv4Only, ipv6Only = false, false
-	old := []string{"192.0.2.1:5300"}
-	g := &generator{s: newSender(1), clients: makeClients("tcp"),
-		prefixPct: 10, targets: old}
+	old := testTargets("192.0.2.1:5300")
+	g := &generator{s: newSender(1), opts: queryOpts{prefixPct: 10},
+		targets: old}
 	// ::1 with -4 resolves to nothing, without a lookup or a probe.
 	fn := applyReconfig(g, ControlCommand{Action: "run", Shape: "nosuch",
 		MaxQPS: 50, Transport: "quic", Port: 70000,
@@ -457,23 +480,23 @@ func TestBadReconfigureKeepsOldValues(t *testing.T) {
 	if fn == nil || math.Abs(fn(0.25)-1) > 1e-9 { // peaks(2) tops at 1/4
 		t.Error("returned shape is not the old peaks(2)")
 	}
-	if trafficTransport != "tcp" || len(g.clients) != 1 ||
-		g.clients[0].Net != "tcp" {
-		t.Errorf("transport %s, %d clients; want tcp kept",
-			trafficTransport, len(g.clients))
+	if trafficTransport != "tcp" {
+		t.Errorf("transport %s; want tcp kept", trafficTransport)
 	}
 	if trafficPort != 5300 {
 		t.Errorf("port %d, want 5300 kept", trafficPort)
 	}
 	if len(g.targets) != 1 || g.targets[0] != old[0] {
-		t.Errorf("targets %v, want %v kept", g.targets, old)
+		t.Errorf("targets %v, want %v kept", targetKeys(g.targets),
+			targetKeys(old))
 	}
 	if ipv4Only || ipv6Only {
 		t.Errorf("-4 %v -6 %v: families taken without the targets",
 			ipv4Only, ipv6Only)
 	}
-	if randomPrefixPct != 10 || g.prefixPct != 10 {
-		t.Errorf("prefix %d/%d, want 10 kept", randomPrefixPct, g.prefixPct)
+	if randomPrefixPct != 10 || g.opts.prefixPct != 10 {
+		t.Errorf("prefix %d/%d, want 10 kept", randomPrefixPct,
+			g.opts.prefixPct)
 	}
 	if maxQPS != 50 {
 		t.Errorf("max %d, want the valid 50 taken", maxQPS)
@@ -485,25 +508,35 @@ func TestBadReconfigureKeepsOldValues(t *testing.T) {
 		}
 	}
 
-	// A good port goes back too when the targets do not resolve: the
-	// old endpoints are on the old port.
+	// A good port and transport go back too when the targets do not
+	// resolve: the old endpoints are on the old ones.
 	applyReconfig(g, ControlCommand{Action: "run", Shape: "peaks",
 		Peaks: 2, MaxQPS: 50, Port: 5399, Targets: []string{"::1"},
-		IPv4Only: true})
-	if trafficPort != 5300 || ipv4Only || len(g.targets) != 1 ||
-		g.targets[0] != old[0] {
-		t.Errorf("port %d -4 %v targets %v; want 5300, false, %v",
-			trafficPort, ipv4Only, g.targets, old)
+		IPv4Only: true, Transport: "doq"})
+	if trafficPort != 5300 || ipv4Only || trafficTransport != "tcp" ||
+		len(g.targets) != 1 || g.targets[0] != old[0] {
+		t.Errorf("port %d -4 %v transport %s targets %v; want 5300, "+
+			"false, tcp, %v", trafficPort, ipv4Only, trafficTransport,
+			targetKeys(g.targets), targetKeys(old))
 	}
 
-	// A good one is taken, transport in lower case.
+	// A good one is taken, transport in lower case, and the
+	// connections are rebuilt for it.
 	applyReconfig(g, ControlCommand{Action: "run", Shape: "sine",
-		MaxQPS: 50, Transport: "BOTH"})
-	if shapeName != "sine" || trafficTransport != "both" ||
-		len(g.clients) != 2 {
-		t.Errorf("shape %s transport %s clients %d; want sine both 2",
-			shapeName, trafficTransport, len(g.clients))
+		MaxQPS: 50, Transport: "BOTH", Port: 5399,
+		Targets: []string{"127.0.0.1"}})
+	var kinds []string
+	for _, tg := range g.targets {
+		for _, ep := range tg.eps {
+			kinds = append(kinds, ep.label())
+		}
 	}
+	if shapeName != "sine" || trafficTransport != "both" ||
+		strings.Join(kinds, ",") != "udp 127.0.0.1:5399,tcp 127.0.0.1:5399" {
+		t.Errorf("shape %s transport %s endpoints %v; want sine both "+
+			"udp,tcp", shapeName, trafficTransport, kinds)
+	}
+	closeTargets(g.targets, 0)
 }
 
 // A negative --max used to be taken, on the command line and in a
@@ -563,8 +596,8 @@ func TestLastTargetDroppedIsLoggedOnce(t *testing.T) {
 	defer log.SetOutput(os.Stderr)
 
 	g := &generator{s: newSender(1), names: []string{"a.example."},
-		targets: []string{"192.0.2.1:53"}, clients: makeClients("udp")}
-	g.s.noteError("192.0.2.1:53",
+		targets: testTargets("192.0.2.1:53")}
+	g.s.noteError(g.targets[0].eps[0],
 		errors.New("connect: no route to host"))
 	g.second(0)
 	g.second(0)

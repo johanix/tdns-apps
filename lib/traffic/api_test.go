@@ -17,6 +17,7 @@ func TestCommandsAreComplete(t *testing.T) {
 	want := map[string]bool{
 		"run": false, "stop": false, "extend": false,
 		"status": false, "rampup": false, "dga": false,
+		"battery": false,
 	}
 	for _, c := range Commands() {
 		name := c.Name()
@@ -47,6 +48,7 @@ func TestRegisterFlagsCoversEveryCommandsNeeds(t *testing.T) {
 	for _, name := range []string{
 		"max", "qname", "qtype", "targets", "rampup", "sustain",
 		"rampdown", "cycle", "ipv4", "ipv6", "transport", "port",
+		"max-qps", "conns", "tls-verify", "server-name", "doh-path",
 	} {
 		if fs.Lookup(name) == nil {
 			t.Errorf("shared flag --%s was not registered", name)
@@ -54,8 +56,10 @@ func TestRegisterFlagsCoversEveryCommandsNeeds(t *testing.T) {
 	}
 	// Per-command flags land on their own command, not on the shared set.
 	for cmdName, flags := range map[string][]string{
-		"run": {"shape", "peaks", "qname-file", "random-prefix", "server", "logfile", "maxtime"},
-		"dga": {"seed", "alg", "basename"},
+		"run": {"shape", "peaks", "qname-file", "random-prefix", "server",
+			"logfile", "maxtime", "zones", "random-label", "labels-file"},
+		"battery": {"random-label", "labels-file", "count", "rate"},
+		"dga":     {"seed", "alg", "basename"},
 	} {
 		var target *pflag.FlagSet
 		for _, c := range Commands() {

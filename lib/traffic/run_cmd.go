@@ -109,7 +109,7 @@ func runTraffic(cmd *cobra.Command, args []string) {
 	// Load qnames early so we can send them to a running server.
 	names := loadNames()
 	if len(names) == 0 {
-		log.Fatal("No qnames specified (use --qname, --qname-file, or config)")
+		log.Fatal("No qnames specified (use --zones, --qname, --qname-file, or config)")
 	}
 
 	// The child that daemonize starts runs with the same arguments,
@@ -159,37 +159,42 @@ func runTraffic(cmd *cobra.Command, args []string) {
 
 	// The parent waits until this run is up, and shows the log up to
 	// then, so that a run that cannot start fails where it was started.
+	// Discovery prints to the log, so the parent shows it too.
 	started := func() {}
 	if child {
 		started = relayStartup(os.NewFile(startupFD, "startup"),
 			log.Writer())
 	}
 
-	targets := resolveTargets(targetList, names)
+	qtype, _ := parseQType(trafficQType) // checked above
+	s := newSender(inFlightCap())
+	targets := buildTargets(targetList, names, true, s.stats)
 	if len(targets) == 0 {
 		log.Fatal("No reachable targets")
 	}
-
-	qtype, _ := parseQType(trafficQType) // checked above
-	s := newSender(inFlightCap())
-	defer s.stop()
 	g := &generator{
-		s:         s,
-		targets:   targets,
-		names:     names,
-		clients:   makeClients(trafficTransport),
-		qtype:     qtype,
-		prefixPct: randomPrefixPct,
+		s:       s,
+		targets: targets,
+		names:   names,
+		opts: queryOpts{qtype: qtype, prefixPct: randomPrefixPct,
+			randomLabel: randomLabelFlag},
 	}
+	// On the way out: stop sending, let the last answers come in,
+	// and log the counts.
+	defer func() {
+		s.stop()
+		s.wait(queryTimeout + 100*time.Millisecond)
+		s.stats.report(log.Writer(), "run", s.notSent.Load())
+	}()
 
 	log.Printf("starting: shape=%s max=%d qps per target cycle=%v",
 		shapeName, maxQPS, cycleDuration)
-	log.Printf("targets=%d qnames=%d qtype=%s port=%d transport=%s prefix=%d%%",
-		len(targets), len(names), trafficQType, trafficPort,
-		trafficTransport, randomPrefixPct)
-	log.Printf("targets: %v", targets)
-	log.Printf("in-flight cap %d queries, query timeout %v",
-		cap(s.sem), queryTimeout)
+	log.Printf("targets=%d qnames=%d qtype=%s transport=%s prefix=%d%%",
+		len(targets), len(names), trafficQType, trafficTransport,
+		randomPrefixPct)
+	logEndpoints(targets)
+	log.Printf("in-flight cap %d queries, query timeout %v, max-qps %s",
+		cap(s.sem), queryTimeout, ceilingString(qpsCeiling))
 	if maxTime > 0 {
 		log.Printf("Maximum run time: %v", maxTime)
 	}
@@ -301,6 +306,13 @@ func reconfigCommand(names []string) ControlCommand {
 		IPv4Only:        ipv4Only,
 		IPv6Only:        ipv6Only,
 		Port:            trafficPort,
+		QPSCeiling:      qpsCeiling,
+		Conns:           connsPerTarget,
+		TLSVerify:       tlsVerify,
+		ServerName:      serverName,
+		DoHPath:         dohPath,
+		DDRStrict:       ddrStrict,
+		RandomLabel:     randomLabelFlag,
 	}
 }
 
@@ -311,8 +323,9 @@ func reconfigCommand(names []string) ControlCommand {
 // logged and the old value kept, since a bad reconfigure should not
 // kill the server.
 func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
-	log.Printf("reconfiguring: shape=%s max=%d cycle=%v qtype=%s port=%d",
-		c.Shape, c.MaxQPS, time.Duration(c.Cycle), c.QType, c.Port)
+	log.Printf("reconfiguring: shape=%s max=%d cycle=%v qtype=%s "+
+		"transport=%s port=%d", c.Shape, c.MaxQPS, time.Duration(c.Cycle),
+		c.QType, c.Transport, c.Port)
 	shapeFn, err := shapeFor(c.Shape, c.Peaks)
 	if err != nil {
 		log.Printf("reconfigure: %v; keeping %s", err, shapeName)
@@ -333,8 +346,10 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 			c.RandomPrefixPct, randomPrefixPct)
 	} else {
 		randomPrefixPct = c.RandomPrefixPct
-		g.prefixPct = c.RandomPrefixPct
+		g.opts.prefixPct = c.RandomPrefixPct
 	}
+	randomLabelFlag = c.RandomLabel
+	g.opts.randomLabel = c.RandomLabel
 	if len(c.Names) > 0 {
 		g.names = c.Names
 	}
@@ -344,55 +359,99 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 				c.QType, trafficQType)
 		} else {
 			trafficQType = c.QType
-			g.qtype = qt
+			g.opts.qtype = qt
 		}
 	}
-	if c.Transport != "" {
-		if t, err := parseTransport(c.Transport); err != nil {
-			log.Printf("reconfigure: %v; keeping %s",
-				err, trafficTransport)
-		} else {
-			trafficTransport = t
-			g.clients = makeClients(t)
-		}
+	if c.QPSCeiling != ceiling.limit() {
+		log.Printf("reconfigure: max-qps %s -> %s",
+			ceilingString(ceiling.limit()), ceilingString(c.QPSCeiling))
 	}
+	qpsCeiling = max(c.QPSCeiling, 0)
+	ceiling.set(qpsCeiling)
 	if len(c.Targets) > 0 {
 		applyTargets(g, c)
-	} else if c.Port > 0 && c.Port != trafficPort ||
-		c.IPv4Only != ipv4Only || c.IPv6Only != ipv6Only {
-		log.Printf("reconfigure: port and -4/-6 go with targets; " +
-			"keeping them")
+	} else if c.Port != trafficPort || c.IPv4Only != ipv4Only ||
+		c.IPv6Only != ipv6Only ||
+		c.Transport != "" && c.Transport != trafficTransport {
+		log.Printf("reconfigure: port, -4/-6 and transports go " +
+			"with targets; keeping them")
 	}
 	return shapeFn
 }
 
-// applyTargets makes c's targets, resolved on c's port and address
-// families, the new targets. The port and families say which
-// endpoints the targets become, so they are taken with the targets:
-// if none of the targets resolves, all three are kept.
+// endpointSettings are the settings that say which endpoints a
+// target becomes: --port, -4/-6 and how to connect.
+type endpointSettings struct {
+	port             int
+	v4, v6           bool
+	transport        string
+	conns            int
+	verify           bool
+	serverName, path string
+	strict           bool
+}
+
+func currentEndpointSettings() endpointSettings {
+	return endpointSettings{trafficPort, ipv4Only, ipv6Only,
+		trafficTransport, connsPerTarget, tlsVerify, serverName,
+		dohPath, ddrStrict}
+}
+
+func (e endpointSettings) restore() {
+	trafficPort, ipv4Only, ipv6Only = e.port, e.v4, e.v6
+	trafficTransport, connsPerTarget = e.transport, e.conns
+	tlsVerify, serverName, dohPath = e.verify, e.serverName, e.path
+	ddrStrict = e.strict
+}
+
+// applyTargets makes c's targets the new targets, built with c's
+// port, address families and connection settings (transports, conns,
+// TLS, DoH path, DDR strictness). Those say which endpoints the
+// targets become, so they are taken with the targets: if none of the
+// targets resolves, or discovery finds nothing usable, all are kept.
+// New targets get new connections, and the old ones are closed once
+// the queries in flight on them are done.
 func applyTargets(g *generator, c ControlCommand) {
-	port, v4, v6 := trafficPort, ipv4Only, ipv6Only
-	switch {
-	case c.Port > 65535 || c.Port < 0:
-		log.Printf("reconfigure: bad port %d, keeping %d", c.Port, port)
-	case c.Port > 0:
-		trafficPort = c.Port
+	old := currentEndpointSettings()
+	if c.Port > 65535 || c.Port < 0 {
+		log.Printf("reconfigure: bad port %d, keeping %d",
+			c.Port, trafficPort)
+	} else {
+		trafficPort = c.Port // 0: each transport's own
 	}
 	if c.IPv4Only && c.IPv6Only {
 		log.Printf("reconfigure: both -4 and -6, keeping families")
 	} else {
 		ipv4Only, ipv6Only = c.IPv4Only, c.IPv6Only
 	}
-	t := resolveTargets(c.Targets, g.names)
+	if c.Transport != "" {
+		if _, _, err := parseTransports(c.Transport); err != nil {
+			log.Printf("reconfigure: bad transport: %v; keeping %s",
+				err, trafficTransport)
+		} else {
+			trafficTransport = strings.ToLower(strings.TrimSpace(c.Transport))
+		}
+	}
+	if c.Conns >= 1 && c.Conns <= 64 {
+		connsPerTarget = c.Conns
+	}
+	tlsVerify, serverName, ddrStrict = c.TLSVerify, c.ServerName, c.DDRStrict
+	if c.DoHPath != "" {
+		dohPath = c.DoHPath
+	}
+	t := buildTargets(c.Targets, g.names, true, g.s.stats)
 	if len(t) == 0 {
-		trafficPort, ipv4Only, ipv6Only = port, v4, v6
+		old.restore()
 		log.Printf("reconfigure: no reachable targets; keeping %d, "+
-			"port %d", len(g.targets), port)
+			"port %d, transport %s", len(g.targets), trafficPort,
+			trafficTransport)
 		return
 	}
+	prev := g.targets
 	g.targets = t
 	g.s.forget()
-	log.Printf("targets: %v", t)
+	logEndpoints(t)
+	closeTargets(prev, 3*time.Second+queryTimeout)
 }
 
 // resolveShape returns the ShapeFunc for the current shapeName/peakCount.
@@ -413,13 +472,27 @@ func shapeFor(name string, peaks int) (ShapeFunc, error) {
 	return GetShape(name)
 }
 
-// loadNames returns qnames from --qname-file, --qname flag, or config,
-// fully qualified.
+// loadNames returns the qnames, fully qualified: --zones, or
+// --qname-file, --qname or the config, each name with every label of
+// --labels-file on it if one is given.
 func loadNames() []string {
-	if qnameFile != "" {
-		return loadQnameFile(qnameFile)
+	checkNameFlags()
+	var base []string
+	switch {
+	case len(zonesFlag) > 0:
+		if qnameFile != "" || trafficQName != "" {
+			log.Fatal("use --zones or --qname/--qname-file, not both")
+		}
+		base = fqdns(zonesFlag)
+	case qnameFile != "":
+		base = loadQnameFile(qnameFile)
+	default:
+		base = getNames()
 	}
-	return getNames()
+	if len(base) == 0 {
+		return nil
+	}
+	return withLabels(base)
 }
 
 // loadQnameFile reads a text file with one qname per line.
