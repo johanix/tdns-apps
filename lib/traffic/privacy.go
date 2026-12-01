@@ -197,47 +197,6 @@ func privacyOf(r *dns.Msg) (slot int, unavailable bool) {
 	return slot, unavailable
 }
 
-// unencryptedKinds lists the cleartext transports among kinds, once
-// each, in the order they first appear.
-func unencryptedKinds(kinds []string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, k := range kinds {
-		if (k == kindUDP || k == kindTCP) && !seen[k] {
-			seen[k] = true
-			out = append(out, k)
-		}
-	}
-	return out
-}
-
-func endpointKinds(ts []*target) []string {
-	var kinds []string
-	for _, t := range ts {
-		for _, ep := range t.eps {
-			kinds = append(kinds, ep.kind)
-		}
-	}
-	return kinds
-}
-
-// privacyWarning is the warning dog gives for a strict request over an
-// unencrypted hop to the resolver itself, or "" when none is due: the
-// query names travel to the target in cleartext. Opportunistic gets
-// none, as in dog: accepting cleartext is what it asked for. It warns
-// and does not refuse.
-func privacyWarning(p privacyChoice, kinds []string) string {
-	if !p.on || p.level != privacyStrict {
-		return ""
-	}
-	plain := unencryptedKinds(kinds)
-	if len(plain) == 0 {
-		return ""
-	}
-	return fmt.Sprintf("warning: strict privacy over unencrypted %s: "+
-		"names leak", strings.Join(plain, ", "))
-}
-
 // isPrivacyLevelWord reports whether a stray argument is a level, as
 // left behind by "--privacy none": --privacy takes its level only
 // after "=", so the "none" is an argument and the level is strict.
@@ -293,17 +252,15 @@ func dogOption(arg string) (privacyChoice, error) {
 	return privacyChoice{on: true, level: l}, nil
 }
 
-// logPrivacy logs the level the queries carry, and the warning for a
-// strict request over a cleartext transport when one is due.
-func logPrivacy(ts []*target) {
+// logPrivacy logs the level the queries carry. There is no warning
+// for strict over udp or tcp: the queries are load, usually for random
+// names, not private lookups.
+func logPrivacy() {
 	if !privacy.on {
 		return
 	}
 	log.Printf("privacy: PRIVACY option on every query, level %s",
 		privacy.level)
-	if w := privacyWarning(privacy, endpointKinds(ts)); w != "" {
-		log.Print(w)
-	}
 }
 
 // batteryArgs splits battery's arguments, dig-style: @ADDR targets,

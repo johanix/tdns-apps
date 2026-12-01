@@ -133,16 +133,6 @@ func runTraffic(cmd *cobra.Command, args []string) {
 			log.Fatalf("Failed to reconfigure server: %v", err)
 		}
 		fmt.Println(resp.Message)
-		// What discovery finds is always encrypted: the list given
-		// is enough to know.
-		specs, _, _ := parseTransports(trafficTransport) // checked above
-		var kinds []string
-		for _, sp := range specs {
-			kinds = append(kinds, sp.kind)
-		}
-		if w := privacyWarning(privacy, kinds); w != "" {
-			fmt.Fprintln(os.Stderr, w)
-		}
 		return
 	}
 
@@ -204,7 +194,7 @@ func runTraffic(cmd *cobra.Command, args []string) {
 		len(targets), len(names), trafficQType, trafficTransport,
 		randomPrefixPct)
 	logEndpoints(targets)
-	logPrivacy(targets)
+	logPrivacy()
 	log.Printf("in-flight cap %d queries, query timeout %v, max-qps %s",
 		cap(s.sem), queryTimeout, ceilingString(qpsCeiling))
 	if maxTime > 0 {
@@ -401,9 +391,6 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 		c.Transport != "" && c.Transport != trafficTransport {
 		log.Printf("reconfigure: port, -4/-6 and transports go " +
 			"with targets; keeping them")
-	}
-	if w := privacyWarning(privacy, endpointKinds(g.targets)); w != "" {
-		log.Print(w)
 	}
 	return shapeFn
 }

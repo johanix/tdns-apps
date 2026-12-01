@@ -411,35 +411,8 @@ func TestDiscoveryAndProbeCarryIt(t *testing.T) {
 	}
 }
 
-// The warning comes for strict over udp or tcp, and only then.
-func TestStrictOverCleartextWarns(t *testing.T) {
-	strict := privacyChoice{true, privacyStrict}
-	for _, c := range []struct {
-		p     privacyChoice
-		kinds []string
-		want  string
-	}{
-		{strict, []string{kindDoQ, kindDoT, kindDoH}, ""},
-		{strict, []string{kindDoQ, kindUDP, kindUDP}, "unencrypted udp:"},
-		{strict, []string{kindTCP, kindDoT, kindUDP},
-			"unencrypted tcp, udp:"},
-		{privacyChoice{true, privacyOpportunistic}, []string{kindUDP}, ""},
-		{privacyChoice{true, privacyNone}, []string{kindUDP}, ""},
-		{privacyChoice{}, []string{kindUDP}, ""},
-	} {
-		w := privacyWarning(c.p, c.kinds)
-		if c.want == "" && w != "" || c.want != "" &&
-			!strings.Contains(w, c.want) {
-			t.Errorf("%+v %v: %q, want %q", c.p, c.kinds, w, c.want)
-		}
-		if len(w) > 72 || w != "" && !strings.HasPrefix(w, "warning: ") {
-			t.Errorf("warning %q: not verdict first within 72", w)
-		}
-	}
-}
-
 // A reconfigure carries the level; one without --privacy turns it
-// off, and the reply says so. Strict over udp is warned about.
+// off, and the reply says so. Strict over udp logs no warning.
 func TestReconfigureCarriesPrivacy(t *testing.T) {
 	saved := []any{privacy, targetList, trafficTransport, trafficPort}
 	defer func() {
@@ -472,11 +445,11 @@ func TestReconfigureCarriesPrivacy(t *testing.T) {
 	if privacy != (privacyChoice{true, privacyStrict}) || g.opts.privacy != privacy {
 		t.Errorf("privacy %+v/%+v, want strict", privacy, g.opts.privacy)
 	}
-	for _, want := range []string{"privacy off -> strict",
-		"warning: strict privacy over unencrypted udp"} {
-		if !strings.Contains(buf.String(), want) {
-			t.Errorf("log lacks %q:\n%s", want, buf.String())
-		}
+	if want := "privacy off -> strict"; !strings.Contains(buf.String(), want) {
+		t.Errorf("log lacks %q:\n%s", want, buf.String())
+	}
+	if strings.Contains(buf.String(), "warning") {
+		t.Errorf("log has a warning:\n%s", buf.String())
 	}
 
 	// Without --privacy: off.

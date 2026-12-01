@@ -228,9 +228,6 @@ func runBattery(cmd *cobra.Command, args []string) {
 	if privacy.on {
 		fmt.Printf("battery: PRIVACY option on every query, level %s\n",
 			privacy.level)
-		if w := privacyWarning(privacy, endpointKinds(ts)); w != "" {
-			fmt.Fprintln(os.Stderr, w)
-		}
 	}
 
 	stop := make(chan struct{})

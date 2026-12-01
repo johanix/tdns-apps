@@ -53,7 +53,7 @@ var RampUpCmd = &cobra.Command{
 			stopWhenEmpty: true,
 		}
 		logEndpoints(g.targets)
-		logPrivacy(g.targets)
+		logPrivacy()
 
 		zeroQPSDuration := cycleDuration - totalPhaseDuration
 		log.Printf("Zero QPS period between cycles: %v", zeroQPSDuration)
@@ -100,7 +100,7 @@ var DGACmd = &cobra.Command{
 			log.Fatal("no reachable targets")
 		}
 		logEndpoints(targets)
-		logPrivacy(targets)
+		logPrivacy()
 		o := queryOpts{qtype: qtype, privacy: privacy}
 
 		changeDGA := time.NewTicker(5 * time.Second)

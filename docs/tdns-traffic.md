@@ -205,9 +205,7 @@ Reconfigured. max-qps 800 -> none. privacy strict -> off.
 ```
 
 A level the server cannot use (a hand-written command) is refused
-in the reply, and the old one kept. After a reconfigure that leaves
-strict privacy over udp or tcp, `run` prints the
-[warning](#privacy---privacy) and the server logs it.
+in the reply, and the old one kept.
 
 #### Transports
 
@@ -349,17 +347,9 @@ the probes and the discovery queries. A query with no OPT RR gets
 one (UDP size 1232, DO clear); a query that already has one keeps
 its size, flags and other options.
 
-Strict privacy over **udp** or **tcp** sends the query names to the
-target in cleartext, whatever the resolver does next. tdns-traffic
-warns once at start (after `discover` has found the transports) and
-after each reconfigure, as dog does, and sends anyway:
-
-```
-warning: strict privacy over unencrypted udp, tcp: names leak
-```
-
-`opportunistic` gets no warning: accepting cleartext is what it asks
-for. The answers are counted by their PRIVACY status (see
+There is no warning for strict over **udp** or **tcp**: tdns-traffic
+generates load, usually for random names, not private lookups. The
+answers are counted by their PRIVACY status (see
 [Counts](#counts)).
 
 ### `battery`
