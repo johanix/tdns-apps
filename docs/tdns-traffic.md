@@ -113,8 +113,11 @@ on a reconfigure.
 
 The running server logs any value it cannot use (an unknown shape
 or transport, a port or prefix out of range, targets none of which
-resolve) and keeps the one it had. `run` checks its flags before it
-sends them, so this is for hand-written control commands.
+resolve) and keeps the one it had. The port and `-4`/`-6` go with
+the targets: if none of the new targets resolves, the server keeps
+its targets, port and address families. `run` checks its flags
+before it sends them, so this is mostly for hand-written control
+commands.
 
 ### `stop`
 
@@ -205,11 +208,13 @@ and then exits. A copy that cannot start (no target resolves, or the
 control socket is held by another run) says why in that log, and
 `run` exits non-zero.
 
-A run that cannot take the control socket does not start, in the
-foreground either: `stop` could not reach it. A lock on
-`/tmp/tdns-traffic.sock.lock`, held while a run is up, decides
-which of two runs started at once gets the socket; the file stays
-behind and can be ignored.
+A run that cannot take the control socket, for whatever reason,
+does not start, in the foreground either: `stop` could not reach
+it, and a second `run` would start a second generator instead of
+reconfiguring it. A lock on `/tmp/tdns-traffic.sock.lock`, held
+while a run is up, decides which of two runs started at once gets
+the socket; the file stays behind and can be ignored. Anything but
+a regular file at that path is refused.
 
 The control socket enables:
 - **Reconfiguration**: running `tdns-traffic run` again sends the new

@@ -34,8 +34,9 @@ type ControlCommand struct {
 	// For "run": query transport (udp, tcp, both).
 	Transport string `json:"transport,omitempty"`
 
-	// For "run": what to ask and where. An empty QType or a zero Port
-	// keeps the server's own; the address families are always taken.
+	// For "run": what to ask and where. An empty QType keeps the
+	// server's own. Port (0 keeps it) and the address families go
+	// with Targets: they are taken only with targets that resolve.
 	QType    string `json:"qtype,omitempty"`
 	IPv4Only bool   `json:"ipv4_only,omitempty"`
 	IPv6Only bool   `json:"ipv6_only,omitempty"`
@@ -189,13 +190,26 @@ func listenControl(path string, stopCh chan struct{}, extendCh chan extendReq,
 
 // lockControl takes the lock that guards the socket at path, without
 // waiting. The kernel drops it when the process dies, so a run that
-// was killed leaves no lock behind; the lock file itself stays.
+// was killed leaves no lock behind; the lock file itself stays, for
+// any user's next run to take.
+//
+// The directory may be anyone's (/tmp), so the file may not be one
+// this created: a symlink is not followed, O_NONBLOCK keeps a FIFO
+// from hanging the open, and anything but a regular file is refused.
 func lockControl(path string) (*os.File, error) {
-	f, err := os.OpenFile(path+".lock",
-		os.O_RDONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0644)
+	f, err := os.OpenFile(path+".lock", os.O_RDONLY|os.O_CREATE|
+		syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0644)
 	if err != nil {
 		return nil, fmt.Errorf("control lock: %v", err)
 	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("control lock %s.lock: not a regular file",
+			path)
+	}
+	// Readable by all whatever the umask, so that another user's run
+	// can take it after this one. Fails, harmlessly, if not ours.
+	_ = f.Chmod(0644)
 	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 	if err != nil {
 		f.Close()

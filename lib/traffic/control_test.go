@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -172,6 +173,41 @@ func TestConcurrentStartsGetOneSocket(t *testing.T) {
 			t.Fatalf("round %d: socket file left after close: %v",
 				round, err)
 		}
+	}
+}
+
+// Anyone can put something at the lock's path in /tmp. A FIFO there
+// must not hang the run, and is refused, as is a directory.
+func TestLockFileMustBeRegular(t *testing.T) {
+	dir := shortSocketDir(t)
+	fifo := filepath.Join(dir, "f.sock")
+	if err := syscall.Mkfifo(fifo+".lock", 0644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		f, err := lockControl(fifo)
+		if err == nil {
+			f.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "regular") {
+			t.Errorf("FIFO lock: err %v, want not a regular file", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("FIFO at the lock path hangs the run")
+	}
+
+	sub := filepath.Join(dir, "d.sock")
+	if err := os.Mkdir(sub+".lock", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := lockControl(sub); err == nil {
+		f.Close()
+		t.Error("directory at the lock path taken for a lock")
 	}
 }
 

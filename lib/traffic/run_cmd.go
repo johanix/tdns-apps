@@ -2,7 +2,6 @@ package traffic
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -200,22 +199,17 @@ func runTraffic(cmd *cobra.Command, args []string) {
 	extendCh := make(chan extendReq)
 	reconfigCh := make(chan ControlCommand, 1)
 
-	// Start the control socket listener. A run that finds it held
-	// does not start: stop could not reach it, and a second run was
-	// meant to reconfigure the first. A detached run without one
-	// could only be stopped with a signal, so it does not start
-	// either.
+	// Start the control socket listener. A run that cannot does not
+	// start, held socket or other error: stop, extend and status
+	// could not reach it, and a second run would start a second
+	// generator rather than reconfigure this one.
 	cs, err := newControlServer(stopCh, extendCh, reconfigCh)
-	switch {
-	case errors.Is(err, errSocketInUse) || (err != nil && serverMode):
+	if err != nil {
 		log.Fatalf("not starting: %v", err)
-	case err != nil:
-		log.Printf("running without a control socket: %v", err)
-	default:
-		go cs.serve()
-		defer cs.close()
-		log.Printf("Control socket: %s", SocketPath)
 	}
+	go cs.serve()
+	defer cs.close()
+	log.Printf("Control socket: %s", SocketPath)
 	started()
 
 	// OS signal handling.
@@ -349,17 +343,6 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 			g.qtype = qt
 		}
 	}
-	if c.IPv4Only && c.IPv6Only {
-		log.Printf("reconfigure: both -4 and -6, keeping families")
-	} else {
-		ipv4Only, ipv6Only = c.IPv4Only, c.IPv6Only
-	}
-	if c.Port > 65535 || c.Port < 0 {
-		log.Printf("reconfigure: bad port %d, keeping %d",
-			c.Port, trafficPort)
-	} else if c.Port > 0 {
-		trafficPort = c.Port
-	}
 	if c.Transport != "" {
 		if t, err := parseTransport(c.Transport); err != nil {
 			log.Printf("reconfigure: %v; keeping %s",
@@ -370,16 +353,42 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 		}
 	}
 	if len(c.Targets) > 0 {
-		if t := resolveTargets(c.Targets, g.names); len(t) == 0 {
-			log.Printf("reconfigure: no reachable targets; keeping %d",
-				len(g.targets))
-		} else {
-			g.targets = t
-			g.s.forget()
-			log.Printf("targets: %v", t)
-		}
+		applyTargets(g, c)
+	} else if c.Port > 0 && c.Port != trafficPort ||
+		c.IPv4Only != ipv4Only || c.IPv6Only != ipv6Only {
+		log.Printf("reconfigure: port and -4/-6 go with targets; " +
+			"keeping them")
 	}
 	return shapeFn
+}
+
+// applyTargets makes c's targets, resolved on c's port and address
+// families, the new targets. The port and families say which
+// endpoints the targets become, so they are taken with the targets:
+// if none of the targets resolves, all three are kept.
+func applyTargets(g *generator, c ControlCommand) {
+	port, v4, v6 := trafficPort, ipv4Only, ipv6Only
+	switch {
+	case c.Port > 65535 || c.Port < 0:
+		log.Printf("reconfigure: bad port %d, keeping %d", c.Port, port)
+	case c.Port > 0:
+		trafficPort = c.Port
+	}
+	if c.IPv4Only && c.IPv6Only {
+		log.Printf("reconfigure: both -4 and -6, keeping families")
+	} else {
+		ipv4Only, ipv6Only = c.IPv4Only, c.IPv6Only
+	}
+	t := resolveTargets(c.Targets, g.names)
+	if len(t) == 0 {
+		trafficPort, ipv4Only, ipv6Only = port, v4, v6
+		log.Printf("reconfigure: no reachable targets; keeping %d, "+
+			"port %d", len(g.targets), port)
+		return
+	}
+	g.targets = t
+	g.s.forget()
+	log.Printf("targets: %v", t)
 }
 
 // resolveShape returns the ShapeFunc for the current shapeName/peakCount.
