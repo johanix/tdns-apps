@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"log"
 	"math/rand"
@@ -185,9 +186,13 @@ func runTraffic(cmd *cobra.Command, args []string) {
 
 	// Start the control socket listener.
 	cs, err := newControlServer(stopCh, extendCh, reconfigCh)
-	if err != nil {
+	switch {
+	case errors.Is(err, errSocketInUse):
+		log.Printf("control socket %v: not taking it over", err)
+		log.Printf("this run has no control socket: stop it with a signal")
+	case err != nil:
 		log.Printf("Warning: cannot start control socket: %v", err)
-	} else {
+	default:
 		go cs.serve()
 		defer cs.close()
 		log.Printf("Control socket: %s", SocketPath)

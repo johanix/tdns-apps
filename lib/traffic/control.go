@@ -2,10 +2,13 @@ package traffic
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -69,7 +72,14 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 
 // ServerRunning checks whether a server is listening on the socket.
 func ServerRunning() bool {
-	conn, err := net.Dial("unix", SocketPath)
+	return answersAt(SocketPath)
+}
+
+// answersAt reports whether something accepts connections on the unix
+// socket at path. It connects and hangs up without sending anything;
+// the server takes that for a probe and does not log it.
+func answersAt(path string) bool {
+	conn, err := net.DialTimeout("unix", path, time.Second)
 	if err != nil {
 		return false
 	}
@@ -79,9 +89,13 @@ func ServerRunning() bool {
 
 // SendCommand sends a control command to a running server and returns the response.
 func SendCommand(cmd ControlCommand) (*ControlResponse, error) {
-	conn, err := net.Dial("unix", SocketPath)
+	return sendCommandTo(SocketPath, cmd)
+}
+
+func sendCommandTo(path string, cmd ControlCommand) (*ControlResponse, error) {
+	conn, err := net.Dial("unix", path)
 	if err != nil {
-		return nil, fmt.Errorf("no server running (cannot connect to %s): %v", SocketPath, err)
+		return nil, fmt.Errorf("no server running (cannot connect to %s): %v", path, err)
 	}
 	defer conn.Close()
 
@@ -115,15 +129,33 @@ type controlServer struct {
 	stopCh     chan struct{}
 	extendCh   chan extendReq
 	reconfigCh chan ControlCommand
+
+	// stopOnce closes stopCh: two stop commands may arrive at once,
+	// and a second close would panic.
+	stopOnce sync.Once
 }
 
-func newControlServer(stopCh chan struct{}, extendCh chan extendReq, reconfigCh chan ControlCommand) (*controlServer, error) {
-	// Clean up stale socket.
-	os.Remove(SocketPath)
+// errSocketInUse is returned by newControlServer when another process
+// already answers on the control socket.
+var errSocketInUse = errors.New("another tdns-traffic answers there")
 
-	listener, err := net.Listen("unix", SocketPath)
+func newControlServer(stopCh chan struct{}, extendCh chan extendReq, reconfigCh chan ControlCommand) (*controlServer, error) {
+	return listenControl(SocketPath, stopCh, extendCh, reconfigCh)
+}
+
+// listenControl listens on the unix socket at path. A socket file that
+// nothing answers on is stale and is removed first; one that answers
+// belongs to a running server, and is left alone.
+func listenControl(path string, stopCh chan struct{}, extendCh chan extendReq,
+	reconfigCh chan ControlCommand) (*controlServer, error) {
+	if answersAt(path) {
+		return nil, fmt.Errorf("%s: %w", path, errSocketInUse)
+	}
+	os.Remove(path)
+
+	listener, err := net.Listen("unix", path)
 	if err != nil {
-		return nil, fmt.Errorf("cannot listen on %s: %v", SocketPath, err)
+		return nil, fmt.Errorf("cannot listen on %s: %v", path, err)
 	}
 
 	return &controlServer{
@@ -134,9 +166,11 @@ func newControlServer(stopCh chan struct{}, extendCh chan extendReq, reconfigCh 
 	}, nil
 }
 
+// serve accepts connections until the listener is closed. Closing a
+// unix listener removes its socket file, so serve does not remove it
+// again: by then the path may belong to another server.
 func (cs *controlServer) serve() {
 	defer cs.listener.Close()
-	defer os.Remove(SocketPath)
 
 	for {
 		conn, err := cs.listener.Accept()
@@ -158,7 +192,11 @@ func (cs *controlServer) handleConn(conn net.Conn) {
 	var cmd ControlCommand
 	dec := json.NewDecoder(conn)
 	if err := dec.Decode(&cmd); err != nil {
-		log.Printf("Control: bad command: %v", err)
+		// A clean EOF before any bytes is a probe (ServerRunning),
+		// not a bad command.
+		if !errors.Is(err, io.EOF) {
+			log.Printf("Control: bad command: %v", err)
+		}
 		return
 	}
 
@@ -168,7 +206,7 @@ func (cs *controlServer) handleConn(conn net.Conn) {
 	case "stop":
 		resp = ControlResponse{OK: true, Message: "Shutting down."}
 		json.NewEncoder(conn).Encode(resp)
-		close(cs.stopCh)
+		cs.stopOnce.Do(func() { close(cs.stopCh) })
 		return
 
 	case "extend":
