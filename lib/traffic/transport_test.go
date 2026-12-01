@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+	"github.com/quic-go/quic-go"
 )
 
 func TestParseTransports(t *testing.T) {
@@ -288,5 +289,20 @@ func TestPickSpreadsNamesOverTransports(t *testing.T) {
 					"%d of %d", c.names, c.transports, kind, n, rounds)
 			}
 		}
+	}
+}
+
+// quic-go returns its stream limit error as a pointer; the skip must
+// see it either way, or a full peer shows as errors.
+func TestStreamLimitIsSeen(t *testing.T) {
+	for _, err := range []error{&quic.StreamLimitReachedError{},
+		quic.StreamLimitReachedError{},
+		fmt.Errorf("open: %w", &quic.StreamLimitReachedError{})} {
+		if !isStreamLimit(err) {
+			t.Errorf("%T %v: not taken for the stream limit", err, err)
+		}
+	}
+	if isStreamLimit(errTimeout) {
+		t.Error("a timeout taken for the stream limit")
 	}
 }

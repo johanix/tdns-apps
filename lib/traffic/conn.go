@@ -511,8 +511,7 @@ func (c *doqConduit) exchange(m *dns.Msg, deadline time.Time) (*dns.Msg, error) 
 	// query is skipped, rather than hold up the queries behind it.
 	st, err := conn.OpenStream()
 	if err != nil {
-		var limit quic.StreamLimitReachedError
-		if errors.As(err, &limit) {
+		if isStreamLimit(err) {
 			return nil, errNoStream
 		}
 		return nil, err
@@ -547,6 +546,15 @@ func (c *doqConduit) exchange(m *dns.Msg, deadline time.Time) (*dns.Msg, error) 
 		return nil, err
 	}
 	return r, nil
+}
+
+// isStreamLimit reports whether OpenStream failed at the peer's
+// stream limit. quic-go returns a *StreamLimitReachedError, but
+// documents the type: take either.
+func isStreamLimit(err error) bool {
+	var p *quic.StreamLimitReachedError
+	var v quic.StreamLimitReachedError
+	return errors.As(err, &p) || errors.As(err, &v)
 }
 
 func streamErr(err error) error {
