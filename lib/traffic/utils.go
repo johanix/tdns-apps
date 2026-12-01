@@ -99,10 +99,22 @@ func checkQueryFlags() {
 	if connsPerTarget < 1 || connsPerTarget > 64 {
 		log.Fatalf("bad --conns %d: want 1-64", connsPerTarget)
 	}
+	if err := checkMax(maxQPS); err != nil {
+		log.Fatalf("bad --max %v", err)
+	}
 	if qpsCeiling < 0 {
 		log.Fatalf("bad --max-qps %d: want 0 (none) or more", qpsCeiling)
 	}
 	ceiling.set(qpsCeiling)
+}
+
+// checkMax checks a --max value. A negative one used to be taken,
+// and the run then sent nothing.
+func checkMax(n int) error {
+	if n < 0 {
+		return fmt.Errorf("%d: want 0 or more", n)
+	}
+	return nil
 }
 
 func getNames() []string {

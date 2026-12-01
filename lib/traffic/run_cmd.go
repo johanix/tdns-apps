@@ -333,7 +333,11 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 	} else {
 		shapeName, peakCount = c.Shape, c.Peaks
 	}
-	maxQPS = c.MaxQPS
+	if err := checkMax(c.MaxQPS); err != nil {
+		log.Printf("reconfigure: bad max %v; keeping %d", err, maxQPS)
+	} else {
+		maxQPS = c.MaxQPS
+	}
 	if c.Cycle > 0 {
 		cycleDuration = time.Duration(c.Cycle)
 	}
