@@ -48,7 +48,8 @@ tdns-traffic run --max 500 -t 127.0.0.1 --port 5300 \
 tdns-traffic run --max 5000 --max-qps 800 -t 192.0.2.1 \
    --transport doq:8853,dot,udp --conns 2 --qname example.com
 
-# Over whatever encrypted transports the server says it offers:
+# Over whatever transports the server says it offers, in the shares
+# its transport signal gives:
 tdns-traffic run --max 1000 -t ns1.example.com \
    --transport discover --zones example.com --random-label
 
@@ -95,9 +96,9 @@ shape.
 | `--transport LIST` | `name[:port]` items, comma-separated: `udp` (default), `tcp`, `dot`, `doq`, `doh`; `both` is `udp,tcp`; or `discover`. Anything else is an error. See [Transports](#transports) |
 | `--conns N` | Connections per target per transport, for tcp, dot, doq and doh (default: 1) |
 | `--tls-verify` | Verify TLS certificates (default: not verified) |
-| `--server-name NAME` | TLS server name, and the name discovery asks about, for targets given as addresses |
+| `--server-name NAME` | TLS server name, and the name discovery asks about first, for targets given as addresses |
 | `--doh-path PATH` | DoH path (default: `/dns-query`) |
-| `--ddr-strict` | With `discover` through resolver.arpa, refuse unverified endpoints |
+| `--ddr-strict` | With `discover`, refuse a resolver's unverified endpoints |
 | `--privacy[=LEVEL]` | The PRIVACY EDNS(0) option on every query: `strict`, `opportunistic` or `none`; bare `--privacy` is strict. See [Privacy](#privacy---privacy) |
 | `--random-prefix N` | Prepend a random 8-character label to the qname of N% of the queries (0-100, default: 0); a value outside 0-100 is an error |
 | `--server` | Detach to the background once started (requires `--maxtime`); see [Server Mode](#server-mode-and-control) |
@@ -264,29 +265,108 @@ name sent in SNI, and verified, is the target's hostname, or
 
 #### Discovery
 
-`--transport discover` asks each target which encrypted transports
-it offers, over plain DNS (`--port`, else 53), and uses **every**
-transport it offers, round-robin, not only the one of the highest
-priority.
+`--transport discover` asks each target what kind of server it is
+and which transports it offers, over plain DNS (`--port`, else 53),
+and uses **every** transport it offers, not only the one of the
+highest priority. The kind of server is decided from its answer,
+not from how the target was written.
 
-- **A server by name** (the target is a hostname, or an address with
-  `--server-name`): it asks for `_dns.<name> SVCB`, the tdns transport
-  signal, in the naming of RFC 9461, the same pattern as RFC 9462
-  section 5. If the target has no answer, the system resolver is
-  asked: an authoritative server need not serve the zone its `_dns`
-  name is in.
-- **A resolver** (the target is an address, and there is no
-  `--server-name`): it asks the target for `_dns.resolver.arpa. SVCB`
-  (RFC 9462 section 4, Discovery of Designated Resolvers).
+1. **The first question is a guess.** A target with a name (a
+   hostname, or an address with `--server-name`) is asked for
+   `_dns.<name> SVCB`; a bare address for `_dns.resolver.arpa. SVCB`
+   (RFC 9462 section 4). It goes with RD set, over UDP, then over TCP
+   if the answer is truncated or none comes. Like every discovery
+   query it takes a `--max-qps` slot and carries `--privacy`.
+2. **The RA bit of the response, whatever its rcode, gives the
+   type:** set, a resolver; clear, an auth server.
+3. **The right question** for a resolver is `_dns.resolver.arpa.`,
+   for an auth server `_dns.<its name>`.
+4. **A positive answer is used when its style agrees with the type,**
+   whichever question it answered. ServiceMode records that carry the
+   oots SvcParam (key 12) are an auth-style signal; records with
+   `alpn` and no oots a resolver-style one. A resolver given by name
+   that recursed for `_dns.<name>` answers with the public record:
+   that is RFC 9462 section 5, and it is used. A style that
+   contradicts the type is said, and counts as no answer.
+5. **A negative answer to the right question** (NXDOMAIN, NODATA,
+   SERVFAIL, NOTAUTH, REFUSED, or no SVCB of that owner) leaves the
+   target with **udp**, at its own address on `--port` or 53, with a
+   warning; it is not dropped. An auth server that answered NOTAUTH
+   or REFUSED may not serve the zone its `_dns` name is in, so the
+   system resolver (the first in `/etc/resolv.conf`) is asked the
+   same question first. Other rcodes say the signal does not exist.
+6. **A negative or contradicting answer to the wrong question** has
+   the right question asked once, and steps 4 and 5 applied to that.
+   An auth server given as a bare address has no name to ask with: it
+   is named by its PTR, through the system resolver. With no PTR it
+   stays with udp, and the warning says to give `--server-name`.
+7. **No response at all** leaves the target with udp, and a warning.
 
-From ServiceMode records it takes alpn `dot`, `doq` and `h2` (DoH;
-an `h2` record without `dohpath` is not used, RFC 9461 section 5),
-`port` (default per alpn), `ipv4hint`/`ipv6hint` and `dohpath` (a URI
-template, expanded for POST: `/dns-query{?dns}` is `/dns-query`).
-`h3` and unknown alpns are logged and left out. A record that makes a
-key mandatory that tdns-traffic does not understand is skipped (RFC
+AliasMode is followed once, from where it came. A record that makes
+a key mandatory that tdns-traffic does not understand is skipped (RFC
 9462 section 3), and so is one that makes mandatory a key it does
-not hold (RFC 9460 section 8). AliasMode is followed once.
+not hold (RFC 9460 section 8). An oots value that does not decode
+(empty, cut short, a token twice) makes the whole message unreadable;
+its header still gives the type, and the answer counts as negative.
+
+**A resolver-style signal.** From ServiceMode records it takes alpn
+`dot`, `doq` and `h2` (DoH; an `h2` record without `dohpath` is not
+used, RFC 9461 section 5), `port` (default per alpn),
+`ipv4hint`/`ipv6hint` and `dohpath` (a URI template, expanded for
+POST: `/dns-query{?dns}` is `/dns-query`). `h3` and unknown alpns are
+left out. The transports found share the load equally, round-robin.
+
+**An auth-style signal** (the oots SvcParam, the tdns transport
+signal) is read as tdns-imr reads it, so that a load test sends the
+server the mix a tdns resolver would:
+
+- The tokens are `udp`, `tcp`, `dot`, `doq` and `doh`, each with a
+  weight from 0 to 100 (above 100 reads as 100). `do53:N` reads as
+  `udp:N` and `tcp:N`; it carries no target or port, and is ignored
+  in a record that has one. An explicit `udp` or `tcp` wins over it.
+  Other tokens are skipped.
+- A transport named in several records takes its weight and endpoint
+  from the record of the lowest priority, then the lowest RDATA, so
+  `.` before a target on equal priority (tdns
+  `combineOOTSEndpoints`).
+- An endpoint is the record's TargetName (the server's own address
+  for `.`) on the record's `port`, else the transport's default. The
+  port applies to every transport the record names. udp at `.` with
+  no port is on the port discovery asked on.
+- **The shares are tdns-imr's** (tdns `transportPool`, without
+  privacy). Each encrypted transport with a weight above 1 has that
+  weight as its percentage of the target's queries; udp has what is
+  left of 100, and no more than its own weight's share: `udp:20` caps
+  udp at 20% of the queries. With no udp weight, udp's default is
+  100, which caps nothing; `udp:0` sends none. tcp is never in the
+  mix: its weight caps only the TCP a resolver chooses to start, and
+  it chooses none.
+
+  | Signal | udp | Encrypted |
+  |--------|-----|-----------|
+  | `doq:50` | 50% | doq 50% |
+  | `dot:30,doq:30` | 40% | dot 30%, doq 30% |
+  | `dot:80,doq:60` | 0% | dot 57%, doq 43% |
+  | `udp:20,dot:60` | 20% | dot 80% |
+  | `udp:0,dot:30` | 0% | dot 100% |
+  | `dot:1` | 100% | none |
+
+- `doh` is used only where its record has a `dohpath`, which DoH
+  needs; otherwise it is listed as ignored.
+- A transport with no address of the family asked for is left out,
+  as if the signal did not name it, and the shares are worked out
+  over the rest. A transport at several addresses splits its share
+  among them.
+- No encrypted transport above weight 1: the target gets udp alone,
+  and the report says `signal: udp only`, which is not a failure.
+  Encrypted transports offered and none usable from here: the target
+  stays with udp, and says so.
+
+The queries go over the endpoints by a smooth weighted round-robin
+(the kind nginx uses): deterministic, interleaved, every endpoint
+getting exactly its share over a whole round, and mixed with the
+rotation over the names as round-robin is, so that every name meets
+every endpoint. `--max-qps` still caps the total.
 
 The addresses of the target name come from the additional section,
 then the hints, then by resolving the name, never for resolver.arpa.
@@ -294,28 +374,57 @@ When the target's own address is among them, only that is used, so
 the load stays where it was aimed. `-4` and `-6` apply. A target
 name with no address left is not used, and listed as ignored; only
 a `.` target (and one under resolver.arpa) stands for the address
-that was asked, and falls back to it.
+that was asked, and falls back to it. TargetNames are honoured
+without DNSSEC validation, which tdns-imr would require: this is a
+load generator, pointed at servers by its operator.
 
-Each endpoint found through resolver.arpa gets a verdict, from a
-handshake that counts as no query:
+A resolver's endpoints get a verdict, from a handshake that counts
+as no query. Found through resolver.arpa:
 
 - **verified** (RFC 9462 section 4.2): the certificate chain verifies,
   and the certificate holds the resolver's address in an iPAddress
   subjectAltName;
 - **opportunistic** (section 4.3): the resolver's address is private
   or local, and the endpoint is at that same address;
-- **unverified**: neither. It is warned about and used anyway;
-  `--ddr-strict` refuses it.
+- **unverified**: neither.
 
-What was found is printed verdict first:
+Found through `_dns.<name>` (a resolver given by name, RFC 9462
+section 5): **verified** when the chain verifies and the certificate
+holds that name in a dNSName subjectAltName, else **unverified**. An
+unverified endpoint is warned about and used anyway; `--ddr-strict`
+refuses it.
+
+What was found is printed with the type and the verdict first, then
+a line per question asked, a line per endpoint with its share of the
+target's queries (and its oots weight, where there is one), and what
+was left out:
 
 ```
-discover 192.0.2.1: ok: 3 endpoints
-  asked _dns.resolver.arpa. SVCB
-  doh 192.0.2.1:443 verified dns.example.net /dns-query{?dns}
-  dot 192.0.2.1:853 verified dns.example.net
-  doq 192.0.2.1:853 verified dns.example.net
+discover 192.0.2.1: resolver (RA set): ok: 3 endpoints
+  asked _dns.resolver.arpa. SVCB: resolver-style signal
+  dot 192.0.2.1:853 33% verified dns.example.net
+  doq 192.0.2.1:853 33% verified dns.example.net
+  doh 192.0.2.1:443 33% verified dns.example.net /dns-query{?dns}
   ignored: alpn h3
+```
+
+```
+discover ns1.example.com: auth server (RA clear): ok: 3 endpoints
+  asked _dns.ns1.example.com. SVCB: auth-style signal
+  udp 192.0.2.53:53 40%
+  dot 192.0.2.53:853 30% weight 30 ns1.example.com
+  doq 192.0.2.53:853 30% weight 30 ns1.example.com
+  ignored: tcp:30 (optional only)
+```
+
+```
+discover 192.0.2.53: auth server (RA clear): no transport signal
+  asked _dns.resolver.arpa. SVCB: REFUSED
+  asked PTR of 192.0.2.53 (system resolver): ns1.example.com
+  asked _dns.ns1.example.com. SVCB: REFUSED
+  asked _dns.ns1.example.com. SVCB (system resolver): NXDOMAIN
+  udp 192.0.2.53:53 100%
+auth server 192.0.2.53: no transport signal, staying with udp
 ```
 
 `run` writes it to the log, `battery` to stdout.
