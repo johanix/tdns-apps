@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -107,6 +109,7 @@ type streamServer struct {
 	conns       atomic.Int64
 	queries     atomic.Int64
 	hangupAfter int
+	single      bool // answer each query at once; set before a dial
 }
 
 func newStreamServer(t *testing.T, hangupAfter int) *streamServer {
@@ -149,7 +152,7 @@ func (s *streamServer) serve(c net.Conn) {
 		r := new(dns.Msg).SetReply(m)
 		b, _ := r.Pack()
 		held = append(held, b)
-		if len(held) == 2 {
+		if len(held) == 2 || s.single {
 			for i := len(held) - 1; i >= 0; i-- {
 				w := make([]byte, 2+len(held[i]))
 				binary.BigEndian.PutUint16(w, uint16(len(held[i])))
@@ -303,5 +306,199 @@ func TestStreamLimitIsSeen(t *testing.T) {
 	}
 	if isStreamLimit(errTimeout) {
 		t.Error("a timeout taken for the stream limit")
+	}
+}
+
+// pipeServer is the far end of a net.Pipe: it hands over the queries
+// a streamSession writes, and writes the answers it is given.
+type pipeServer struct {
+	conn    net.Conn
+	queries chan *dns.Msg
+}
+
+func newPipeSession(t *testing.T) (*streamSession, *pipeServer) {
+	cli, srv := net.Pipe()
+	s := newStreamSession(cli)
+	ps := &pipeServer{conn: srv, queries: make(chan *dns.Msg, 8)}
+	go func() {
+		for {
+			var l [2]byte
+			if _, err := io.ReadFull(srv, l[:]); err != nil {
+				return
+			}
+			buf := make([]byte, binary.BigEndian.Uint16(l[:]))
+			if _, err := io.ReadFull(srv, buf); err != nil {
+				return
+			}
+			m := new(dns.Msg)
+			if m.Unpack(buf) == nil {
+				ps.queries <- m
+			}
+		}
+	}()
+	t.Cleanup(func() { s.kill(errClosed); srv.Close() })
+	return s, ps
+}
+
+func (ps *pipeServer) answer(t *testing.T, q *dns.Msg, rcode int) {
+	t.Helper()
+	b, err := new(dns.Msg).SetRcode(q, rcode).Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := make([]byte, 2+len(b))
+	binary.BigEndian.PutUint16(w, uint16(len(b)))
+	copy(w[2:], b)
+	if _, err := ps.conn.Write(w); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A query that times out keeps its ID: once the IDs have wrapped, a
+// late answer to it used to complete a later query given the same ID
+// and asking the same question, the generator's usual traffic.
+func TestLateAnswerIsNotTakenForAnother(t *testing.T) {
+	s, ps := newPipeSession(t)
+	m1 := new(dns.Msg)
+	m1.SetQuestion("a.example.", dns.TypeA)
+	if _, err := s.exchange(m1, time.Now().Add(50*time.Millisecond)); err != errTimeout {
+		t.Fatalf("first query: %v, want a timeout", err)
+	}
+	q1 := <-ps.queries
+	s.mu.Lock()
+	s.nextID = q1.Id - 1 // the IDs have wrapped
+	s.mu.Unlock()
+
+	type result struct {
+		r   *dns.Msg
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		m2 := new(dns.Msg)
+		m2.SetQuestion("a.example.", dns.TypeA)
+		r, err := s.exchange(m2, time.Now().Add(2*time.Second))
+		done <- result{r, err}
+	}()
+	q2 := <-ps.queries
+	if q2.Id == q1.Id {
+		t.Fatalf("timed-out ID %d given to the next query", q1.Id)
+	}
+	ps.answer(t, q1, dns.RcodeNameError) // late
+	ps.answer(t, q2, dns.RcodeSuccess)
+	res := <-done
+	if res.err != nil || res.r.Rcode != dns.RcodeSuccess {
+		t.Fatalf("second query: %v rcode %v, want its own answer",
+			res.err, res.r)
+	}
+	s.mu.Lock()
+	_, held := s.pending[q1.Id]
+	late := s.late
+	s.mu.Unlock()
+	if held || late != 0 {
+		t.Errorf("late answer came: ID held %v, %d late, want freed",
+			held, late)
+	}
+}
+
+// A connection that holds lateLimit IDs for answers that never came
+// is replaced, and closed once its queries in flight have had their
+// time.
+func TestWornSessionIsReplaced(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the query timeout")
+	}
+	srv := newStreamServer(t, 0)
+	srv.single = true
+	ep := tcpEndpoint(t, srv.ln.Addr().String(), 1)
+	m := new(dns.Msg)
+	m.SetQuestion("a.example.", dns.TypeA)
+	if _, err := ep.exchange(m); err != nil {
+		t.Fatal(err)
+	}
+	r := ep.conns[0].(*streamConduit).r
+	r.mu.Lock()
+	old := r.cur
+	r.mu.Unlock()
+	old.mu.Lock()
+	old.late = lateLimit
+	old.mu.Unlock()
+
+	if _, err := ep.exchange(m); err != nil {
+		t.Fatal(err)
+	}
+	if srv.conns.Load() != 2 || ep.st.reconnects.Load() != 1 {
+		t.Errorf("%d connections, %d reconnects; want 2 and 1",
+			srv.conns.Load(), ep.st.reconnects.Load())
+	}
+	if old.isDead() {
+		t.Error("worn connection closed under its queries in flight")
+	}
+	time.Sleep(queryTimeout + 200*time.Millisecond)
+	if !old.isDead() {
+		t.Error("worn connection not closed")
+	}
+}
+
+func TestDoHHost(t *testing.T) {
+	for _, c := range []struct {
+		host string
+		port int
+		want string
+	}{
+		{"", 443, ""},
+		{"", 8443, ""},
+		{"dns.example", 443, "dns.example"},
+		{"dns.example", 8443, "dns.example:8443"},
+		{"192.0.2.1", 443, "192.0.2.1"},
+		{"2001:db8::1", 443, "[2001:db8::1]"},
+		{"2001:db8::1", 8443, "[2001:db8::1]:8443"},
+	} {
+		if got := dohHost(c.host, c.port); got != c.want {
+			t.Errorf("dohHost(%q, %d) = %q, want %q",
+				c.host, c.port, got, c.want)
+		}
+	}
+}
+
+// DoH to an IPv6 address with the address as Host: the peer sees a
+// bracketed authority, and answers.
+func TestDoHOverIPv6WithAddressHost(t *testing.T) {
+	ln, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	var host atomic.Value
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			host.Store(r.Host + " " + r.Proto)
+			b, _ := io.ReadAll(r.Body)
+			m := new(dns.Msg)
+			if err := m.Unpack(b); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			out, _ := new(dns.Msg).SetReply(m).Pack()
+			w.Header().Set("Content-Type", "application/dns-message")
+			w.Write(out)
+		}))
+	srv.Listener.Close()
+	srv.Listener = ln
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+
+	ep := newEndpoint(endpointConfig{kind: kindDoH, ip: net.ParseIP("::1"),
+		port: port, host: "::1", httpHost: "::1", conns: 1}, &epStats{})
+	defer ep.close()
+	m := new(dns.Msg)
+	m.SetQuestion("a.example.", dns.TypeA)
+	if _, err := ep.exchange(m); err != nil {
+		t.Fatalf("DoH to [::1]: %v", err)
+	}
+	want := fmt.Sprintf("[::1]:%d HTTP/2.0", port)
+	if got, _ := host.Load().(string); got != want {
+		t.Errorf("server saw %q, want %q", got, want)
 	}
 }

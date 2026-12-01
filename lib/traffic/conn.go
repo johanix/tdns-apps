@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -93,7 +94,7 @@ type endpointConfig struct {
 	sni      string // "" means the IP
 	verify   bool
 	dohPath  string // a path or URI template; POST expands it empty
-	httpHost string
+	httpHost string // name or address for the DoH Host; see dohHost
 	conns    int
 }
 
@@ -111,7 +112,7 @@ func newEndpoint(cfg endpointConfig, st *epStats) *endpoint {
 		host:     cfg.host,
 		sni:      sni,
 		verify:   cfg.verify,
-		httpHost: cfg.httpHost,
+		httpHost: dohHost(cfg.httpHost, cfg.port),
 		st:       st,
 	}
 	n := max(cfg.conns, 1)
@@ -133,6 +134,22 @@ func newEndpoint(cfg endpointConfig, st *epStats) *endpoint {
 		}
 	}
 	return ep
+}
+
+// dohHost is the Host of a DoH request to host on port, as a URI
+// authority: an IPv6 literal in brackets, and the port unless it is
+// 443 (RFC 3986 section 3.2.2). A bare IPv6 address is no authority,
+// and the peer may refuse it. "" stays "": the URL's own.
+func dohHost(host string, port int) string {
+	switch {
+	case host == "":
+		return ""
+	case port != 443:
+		return net.JoinHostPort(host, strconv.Itoa(port))
+	case strings.Contains(host, ":"):
+		return "[" + host + "]"
+	}
+	return host
 }
 
 // expandDoHPath expands a dohpath URI template (RFC 9461 section 5)
@@ -312,8 +329,8 @@ func newStreamConduit(ep *endpoint) *streamConduit {
 	return &streamConduit{r: &redialer[*streamSession]{
 		ep:    ep,
 		dial:  dial,
-		alive: func(s *streamSession) bool { return !s.isDead() },
-		drop:  func(s *streamSession) { s.kill(errClosed) },
+		alive: func(s *streamSession) bool { return !s.isDead() && !s.worn() },
+		drop:  (*streamSession).retire,
 	}}
 }
 
@@ -335,14 +352,25 @@ type streamSession struct {
 	mu      sync.Mutex
 	pending map[uint16]*pendingQuery
 	nextID  uint16
+	late    int // pending queries that timed out
 	dead    bool
 	err     error
 }
 
+// pendingQuery holds a message ID. A query that times out keeps it:
+// its answer may still come, and the generator asks the same question
+// over and over, so once the IDs had wrapped a late answer would pass
+// for the answer to a later query that was given the same ID.
 type pendingQuery struct {
-	q  dns.Question
-	ch chan *dns.Msg // buffered; nil sent when the session dies
+	q    dns.Question
+	ch   chan *dns.Msg // buffered; nil sent when the session dies
+	late bool          // timed out: the ID is held until its answer
 }
+
+// lateLimit is how many timed-out queries a session holds IDs for
+// before it is replaced by a new connection: half the ID space, so
+// a query always finds a free ID.
+const lateLimit = 1 << 15
 
 func newStreamSession(conn net.Conn) *streamSession {
 	s := &streamSession{conn: conn, pending: map[uint16]*pendingQuery{}}
@@ -354,6 +382,30 @@ func (s *streamSession) isDead() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.dead
+}
+
+// worn reports whether the session holds lateLimit IDs for answers
+// that may never come, and should be replaced.
+func (s *streamSession) worn() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.late >= lateLimit
+}
+
+// retire closes a session that is no longer used. A worn one may
+// still have queries in flight, so it is closed when they have had
+// their time; any other at once.
+func (s *streamSession) retire() {
+	if s.isDead() {
+		return
+	}
+	if s.worn() {
+		log.Printf("%s: %d queries unanswered: new connection",
+			s.conn.RemoteAddr(), lateLimit)
+		time.AfterFunc(queryTimeout, func() { s.kill(errClosed) })
+		return
+	}
+	s.kill(errClosed)
 }
 
 // kill fails every pending query and closes the connection.
@@ -389,12 +441,15 @@ func (s *streamSession) read() {
 			continue // not ours to match; its query times out
 		}
 		s.mu.Lock()
-		p := s.pending[r.Id]
-		// A late answer to a query that timed out may carry an ID
-		// already given to another: the question tells them apart.
-		if p != nil && sameQuestion(p.q, r) {
+		if p := s.pending[r.Id]; p != nil && sameQuestion(p.q, r) {
 			delete(s.pending, r.Id)
-			p.ch <- r
+			if p.late {
+				// Its query was counted as a timeout: the
+				// answer is dropped, and the ID is free.
+				s.late--
+			} else {
+				p.ch <- r
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -447,8 +502,19 @@ func (s *streamSession) exchange(m *dns.Msg, deadline time.Time) (*dns.Msg, erro
 		}
 		return r, nil
 	case <-t.C:
-		s.forget(id)
+		s.expire(id, p)
 		return nil, errTimeout
+	}
+}
+
+// expire marks p, the query that holds id, as timed out. It keeps the
+// ID until the answer comes or the session ends.
+func (s *streamSession) expire(id uint16, p *pendingQuery) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pending[id] == p && !p.late {
+		p.late = true
+		s.late++
 	}
 }
 
@@ -458,8 +524,8 @@ func (s *streamSession) deathCause() error {
 	return s.err
 }
 
-// freeID returns a message ID not in flight on this session. The
-// caller holds s.mu.
+// freeID returns a message ID not in flight on this session, nor held
+// for a late answer. The caller holds s.mu.
 func (s *streamSession) freeID() (uint16, bool) {
 	for i := 0; i < 1<<16; i++ {
 		s.nextID++

@@ -225,18 +225,23 @@ var (
 // ceiling allows it. It sends nothing, and says why, if the in-flight
 // cap is reached or the ceiling is a second behind.
 //
+// The in-flight cap is tried first: a query it refuses must not use
+// up a ceiling slot, or under the cap the process sends less than the
+// ceiling, and both lines count the same queries.
+//
 // Every query of a run leaves through here, which is what makes the
 // ceiling a guarantee.
 func (s *sender) send(o queryOpts, t *target, name string, nnames int) error {
-	if !ceiling.take(s.done) {
-		s.notSent.Add(1)
-		return errCeiling
-	}
 	select {
 	case s.sem <- struct{}{}:
 	default:
 		s.notSent.Add(1)
 		return errInFlightCap
+	}
+	if !ceiling.take(s.done) {
+		<-s.sem
+		s.notSent.Add(1)
+		return errCeiling
 	}
 	qt := o.qtype
 	if qt == 0 {

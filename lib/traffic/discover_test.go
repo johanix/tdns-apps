@@ -152,9 +152,15 @@ func TestDDRVerdict(t *testing.T) {
 // fakeResolver answers SVCB queries from a table, on 127.0.0.1.
 func fakeResolver(t *testing.T, answers map[string][]string) int {
 	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	return fakeResolverAt(t, "127.0.0.1:0", answers)
+}
+
+// fakeResolverAt is fakeResolver on addr, and returns its port.
+func fakeResolverAt(t *testing.T, addr string, answers map[string][]string) int {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", addr)
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("cannot listen on %s: %v", addr, err)
 	}
 	srv := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(
 		func(w dns.ResponseWriter, m *dns.Msg) {
@@ -231,5 +237,34 @@ func TestDiscoverServerNameWithAlias(t *testing.T) {
 	if e.kind != kindDoQ || e.port != 8853 || e.sni != "ns.example.test" ||
 		e.verdict != "" {
 		t.Errorf("endpoint %+v", e)
+	}
+}
+
+// A resolver.arpa endpoint's DoH Host is the resolver's address. An
+// IPv6 one went in bare, which is no URI authority.
+func TestDiscoveredDoHHostIsAnAuthority(t *testing.T) {
+	withQueryGlobals(t)
+	trafficPort = fakeResolverAt(t, "[::1]:0", map[string][]string{
+		"_dns.resolver.arpa.": {
+			"_dns.resolver.arpa. 60 IN SVCB 1 . alpn=h2 port=1 " +
+				"dohpath=/dns-query{?dns}",
+			"_dns.resolver.arpa. 60 IN SVCB 2 . alpn=h2 " +
+				"dohpath=/dns-query{?dns}"},
+	})
+	var out strings.Builder
+	ts := discoverTargets([]string{"::1"}, nil, false, newStatsTable(), &out)
+	if len(ts) != 1 || len(ts[0].eps) != 2 {
+		t.Fatalf("targets %v, want one with two endpoints:\n%s",
+			ts, out.String())
+	}
+	defer ts[0].eps[0].close()
+	defer ts[0].eps[1].close()
+	for i, want := range []string{"[::1]:1", "[::1]"} {
+		if got := ts[0].eps[i].httpHost; got != want {
+			t.Errorf("endpoint %d: Host %q, want %q", i, got, want)
+		}
+	}
+	if got := ts[0].eps[0].dohURL; got != "https://[::1]:1/dns-query" {
+		t.Errorf("URL %q", got)
 	}
 }

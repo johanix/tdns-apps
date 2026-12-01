@@ -384,7 +384,8 @@ func discover(target string) (*discovery, error) {
 		httpHost := sni
 		if d.ddr {
 			// The URI host is the resolver's own address
-			// (RFC 9462 section 6.3).
+			// (RFC 9462 section 6.3); newEndpoint brackets an
+			// IPv6 one and adds the port.
 			httpHost = own[0].String()
 		}
 		for _, ip := range chooseAddrs(ok, own) {

@@ -216,7 +216,10 @@ Connections are kept open, so a load test measures queries and not
 handshakes:
 
 - **tcp** and **dot**: one kept-open connection, the queries
-  pipelined over it and the answers matched by ID (RFC 7766).
+  pipelined over it and the answers matched by ID (RFC 7766). A
+  query that times out keeps its ID until its answer comes, and that
+  late answer is dropped; a connection holding 32768 such IDs is
+  replaced by a new one.
 - **doq**: one QUIC connection, with a new bidirectional stream per
   query: a 2-byte length prefix, message ID 0, and a FIN after the
   query (RFC 9250). Streams are opened without waiting: a query that

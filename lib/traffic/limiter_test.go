@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/miekg/dns"
 )
 
 // maxInWindow returns the most of the times at that fall in any
@@ -149,5 +151,57 @@ func TestPaceObeysTheCeiling(t *testing.T) {
 	if got := maxInWindow(r.at, jitterWindow); got > 101 || got < 90 {
 		t.Errorf("%d queries in one second, ceiling 100 "+
 			"(sent %d, skipped %d)", got, sent, skipped)
+	}
+}
+
+// A query the in-flight cap refuses takes no ceiling slot, and one
+// the ceiling refuses gives its in-flight slot back. The slot used to
+// be taken first, so under the cap the process sent less than the
+// ceiling.
+func TestCapAndCeilingTakeNothingFromEachOther(t *testing.T) {
+	defer ceiling.set(0)
+	ceiling.set(10)
+	release := make(chan struct{})
+	s := newSender(1)
+	defer s.stop()
+	s.exchange = func(ep *endpoint, m *dns.Msg) (*dns.Msg, error) {
+		<-release
+		return new(dns.Msg).SetReply(m), nil
+	}
+	tg := testTargets("192.0.2.1:53")[0]
+	o := queryOpts{qtype: dns.TypeA}
+	if err := s.send(o, tg, "a.example.", 1); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for i := 0; i < 5; i++ {
+		if err := s.send(o, tg, "a.example.", 1); err != errInFlightCap {
+			t.Fatalf("send %d: %v, want the in-flight cap", i, err)
+		}
+	}
+	// Each slot is 100ms: five refusals that took slots waited 500ms.
+	if d := time.Since(start); d > 50*time.Millisecond {
+		t.Errorf("five refusals took %v: they waited for slots", d)
+	}
+	ceiling.mu.Lock()
+	ahead := time.Until(ceiling.next)
+	ceiling.mu.Unlock()
+	if ahead > 100*time.Millisecond {
+		t.Errorf("next slot %v ahead: refused queries took slots", ahead)
+	}
+	close(release)
+	s.wait(time.Second)
+
+	ceiling.mu.Lock()
+	ceiling.next = time.Now().Add(5 * time.Second)
+	ceiling.mu.Unlock()
+	if err := s.send(o, tg, "a.example.", 1); err != errCeiling {
+		t.Fatalf("send with the ceiling 5s behind: %v", err)
+	}
+	if n := len(s.sem); n != 0 {
+		t.Errorf("%d in-flight slots held after the ceiling refused", n)
+	}
+	if n := s.notSent.Load(); n != 6 {
+		t.Errorf("%d counted as not sent, want 6", n)
 	}
 }
