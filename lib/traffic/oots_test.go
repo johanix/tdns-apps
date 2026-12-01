@@ -1,7 +1,7 @@
 /*
  * Pins how an oots signal is read: the tokens acted on, the records
- * combined as tdns-imr combines them, and the shares of tdns-imr's
- * transportPool.
+ * combined as tdns-imr combines them, the shares of tdns-imr's
+ * transportPool, and the weighted round that sends them.
  */
 
 package traffic
@@ -121,5 +121,104 @@ func TestOOTSEndpointsIgnored(t *testing.T) {
 	if len(s.eps) != 1 || s.eps[0].kind != kindUDP || s.eps[0].weight != 50 ||
 		s.eps[0].port != 0 || s.udp != 50 || s.offered != 1 {
 		t.Errorf("signal %+v", s)
+	}
+}
+
+// The weighted round sends each endpoint exactly its share, and
+// still meets every name with every endpoint.
+func TestPickByWeight(t *testing.T) {
+	for _, c := range []struct {
+		oots  string
+		names int
+		want  string // queries per kind in 100 rounds of the pool
+	}{
+		{"doq:50", 1, "udp:50 doq:50"},
+		{"dot:30,doq:30", 3, "udp:40 dot:30 doq:30"},
+		{"dot:80,doq:60", 2, "dot:57 doq:43"},
+		{"udp:20,dot:60", 5, "udp:20 dot:80"},
+		{"udp:0,dot:30", 4, "dot:100"},
+	} {
+		o := "_dns.ns1.example.test."
+		s := readSignal(rrs(t, o+` 60 IN SVCB 1 . oots="`+c.oots+`"`), nil, o)
+		enc := map[string]uint8{}
+		for _, e := range s.eps {
+			if isEncrypted(e.kind) {
+				enc[e.kind] = uint8(e.weight)
+			}
+		}
+		pool := ootsPool(enc, s.udp)
+		tg := &target{}
+		var w []int
+		for _, k := range sortedKinds(pool) {
+			tg.eps = append(tg.eps, &endpoint{kind: k})
+			w = append(w, pool[k])
+		}
+		tg.setWeights(w)
+		round := max(len(tg.seq), len(tg.eps))
+		// A whole number of rounds that also lines up with the names.
+		n := round * c.names * 100
+		count := map[string]int{}
+		met := map[[2]string]bool{}
+		for k := 0; k < n; k++ {
+			ep := tg.pick(c.names)
+			count[ep.kind]++
+			met[[2]string{fmt.Sprint(k % c.names), ep.kind}] = true
+		}
+		per100 := map[string]int{}
+		for k, v := range count {
+			per100[k] = (v*100 + n/2) / n
+			if v*len(w) == 0 || v%(c.names*100) != 0 {
+				t.Errorf("%s: %s got %d of %d, not whole rounds", c.oots, k, v, n)
+			}
+		}
+		if got := sharesString(per100); got != c.want {
+			t.Errorf("%s: %s, want %s", c.oots, got, c.want)
+		}
+		if len(met) != c.names*len(tg.eps) {
+			t.Errorf("%s: %d name-endpoint pairs met, want %d", c.oots,
+				len(met), c.names*len(tg.eps))
+		}
+	}
+}
+
+// Equal weights are plain round-robin: no weighted round at all.
+func TestSetWeightsEqualIsRoundRobin(t *testing.T) {
+	tg := &target{eps: []*endpoint{{kind: "a"}, {kind: "b"}, {kind: "c"}}}
+	tg.setWeights([]int{2, 2, 2})
+	if tg.seq != nil {
+		t.Errorf("seq %v for equal weights", tg.seq)
+	}
+	tg.setWeights([]int{1, 2})
+	if tg.seq != nil {
+		t.Errorf("seq %v for a weight per endpoint missing", tg.seq)
+	}
+	// Smooth: the heavy endpoint is spread out, not taken in a run.
+	tg.setWeights([]int{3, 1, 1})
+	if fmt.Sprint(tg.seq) != "[0 1 0 2 0]" {
+		t.Errorf("seq %v, want the smooth order [0 1 0 2 0]", tg.seq)
+	}
+}
+
+// End to end through discovery: the shares become the target's
+// round, and a battery of a whole number of rounds hits them exactly.
+func TestDiscoveredTargetIsWeighted(t *testing.T) {
+	withQueryGlobals(t)
+	o := "_dns.ns1.example.test."
+	f := &fakeServer{answers: map[string][]string{
+		o: {o + ` 60 IN SVCB 1 . oots="dot:30,doq:30"`}}}
+	f.target(t)
+	serverName = "ns1.example.test"
+	var out strings.Builder
+	ts := discoverTargets([]string{"127.0.0.1"}, nil, false, newStatsTable(), &out)
+	if len(ts) != 1 {
+		t.Fatalf("targets %v:\n%s", ts, out.String())
+	}
+	defer closeTargets(ts, 0)
+	count := map[string]int{}
+	for k := 0; k < 1000; k++ {
+		count[ts[0].pick(1).kind]++
+	}
+	if fmt.Sprint(count) != "map[doq:300 dot:300 udp:400]" {
+		t.Errorf("1000 queries: %v\n%s", count, out.String())
 	}
 }

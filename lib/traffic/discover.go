@@ -1122,6 +1122,7 @@ func discoverTargets(names []string, qnames []string, probe bool,
 		}
 		d.print(w)
 		t := &target{key: name}
+		var weights []int
 		for _, e := range d.usable() {
 			t.eps = append(t.eps, newEndpoint(endpointConfig{
 				kind:     e.kind,
@@ -1134,12 +1135,14 @@ func discoverTargets(names []string, qnames []string, probe bool,
 				httpHost: e.httpHost,
 				conns:    connsPerTarget,
 			}, stats.get(t.key, e.kind)))
+			weights = append(weights, e.share)
 		}
 		if len(t.eps) == 0 {
 			fmt.Fprintf(w, "discover %s: nothing usable, target dropped\n",
 				name)
 			continue
 		}
+		t.setWeights(weights)
 		if probe {
 			probeTarget(t, qnames)
 		}
