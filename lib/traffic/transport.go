@@ -77,6 +77,9 @@ func parseTransports(s string) (specs []transportSpec, discover bool, err error)
 			if hasPort {
 				return nil, false, fmt.Errorf("%q: discover takes no port", item)
 			}
+			if discover {
+				return nil, false, fmt.Errorf("discover given twice")
+			}
 			discover = true
 		case "":
 			return nil, false, fmt.Errorf("empty item in %q", s)

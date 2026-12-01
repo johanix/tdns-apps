@@ -95,10 +95,19 @@ func combineNames(labels, zones []string) []string {
 	names := make([]string, 0, len(labels)*len(zones))
 	for _, l := range labels {
 		for _, z := range zones {
-			names = append(names, dns.Fqdn(l+"."+z))
+			names = append(names, dns.Fqdn(under(l, z)))
 		}
 	}
 	return names
+}
+
+// under puts label on zone, the root zone too: a on . is "a.", where
+// joining them with a dot made "a..".
+func under(label, zone string) string {
+	if zone == "." {
+		return label + "."
+	}
+	return label + "." + zone
 }
 
 // checkNameFlags refuses --random-label together with --labels-file:
@@ -215,9 +224,15 @@ func runBattery(cmd *cobra.Command, args []string) {
 	stop := make(chan struct{})
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	finished := make(chan struct{})
+	defer close(finished)
 	go func() {
-		<-sig
-		close(stop)
+		select {
+		case <-sig:
+			close(stop)
+		case <-finished:
+		}
 	}()
 	done := batteryLoop(s, ts, names, o, count, rate, stop)
 	if done < count {

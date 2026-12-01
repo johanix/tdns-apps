@@ -160,6 +160,13 @@ type controlServer struct {
 	// stopOnce closes stopCh: two stop commands may arrive at once,
 	// and a second close would panic.
 	stopOnce sync.Once
+
+	// runMu orders the reconfigures, and sentCeiling is the
+	// --max-qps they leave the run with. A reply says how the
+	// ceiling moves from there: the limiter may not have taken the
+	// reconfigures still queued for the loop.
+	runMu       sync.Mutex
+	sentCeiling int
 }
 
 // errSocketInUse is returned by newControlServer when another process
@@ -196,11 +203,12 @@ func listenControl(path string, stopCh chan struct{}, extendCh chan extendReq,
 	}
 
 	return &controlServer{
-		listener:   listener,
-		lock:       lock,
-		stopCh:     stopCh,
-		extendCh:   extendCh,
-		reconfigCh: reconfigCh,
+		listener:    listener,
+		lock:        lock,
+		stopCh:      stopCh,
+		extendCh:    extendCh,
+		reconfigCh:  reconfigCh,
+		sentCeiling: ceiling.limit(),
 	}, nil
 }
 
@@ -308,11 +316,15 @@ func (cs *controlServer) handleConn(conn net.Conn) {
 		// A reconfigure takes every value, the ceiling too: say so
 		// when that lifts or moves it, since forgetting --max-qps is
 		// how a client gets itself blocked.
-		if old := ceiling.limit(); old != cmd.QPSCeiling {
-			msg += fmt.Sprintf(" max-qps %s -> %s.",
-				ceilingString(old), ceilingString(cmd.QPSCeiling))
-		}
+		cs.runMu.Lock()
+		old, now := cs.sentCeiling, max(cmd.QPSCeiling, 0)
+		cs.sentCeiling = now
 		cs.reconfigCh <- cmd
+		cs.runMu.Unlock()
+		if old != now {
+			msg += fmt.Sprintf(" max-qps %s -> %s.",
+				ceilingString(old), ceilingString(now))
+		}
 		resp = ControlResponse{OK: true, Message: msg}
 
 	case "status":

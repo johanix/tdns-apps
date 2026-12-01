@@ -32,6 +32,14 @@ func TestLabelsAndNames(t *testing.T) {
 	if strings.Join(got, " ") != want {
 		t.Errorf("names %v\nwant %s", got, want)
 	}
+	// The root zone: a on . is "a.", not "a..".
+	got = combineNames([]string{"www", "a.b"}, fqdns([]string{"."}))
+	if strings.Join(got, " ") != "www. a.b." {
+		t.Errorf("names under the root %v, want www. a.b.", got)
+	}
+	if n := under("x", "example."); n != "x.example." {
+		t.Errorf("under(x, example.) = %q", n)
+	}
 	if _, err := loadLabels(filepath.Join(t.TempDir(), "none")); err == nil {
 		t.Error("missing labels file: no error")
 	}

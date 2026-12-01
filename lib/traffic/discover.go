@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"sort"
 	"strconv"
@@ -60,8 +59,9 @@ var svcbUnderstood = map[dns.SVCBKey]bool{
 // transports its ServiceMode records offer, the target of an AliasMode
 // record if there is one, and what it left out and why. A record with
 // a mandatory key it does not understand is skipped whole (RFC 9462
-// section 3); alpn h3 and unknown alpns are left out, and so is h2
-// without a dohpath (RFC 9461 section 5).
+// section 3), and so is one with a mandatory key it does not hold,
+// which is malformed (RFC 9460 section 8); alpn h3 and unknown alpns
+// are left out, and so is h2 without a dohpath (RFC 9461 section 5).
 func svcbEndpoints(answer, extra []dns.RR, owner string) (eps []svcbEP,
 	alias string, ignored []string) {
 	for _, rr := range answer {
@@ -80,9 +80,13 @@ func svcbEndpoints(answer, extra []dns.RR, owner string) (eps []svcbEP,
 		var hints []net.IP
 		var path string
 		usable := true
+		var mandatory []dns.SVCBKey
+		present := map[dns.SVCBKey]bool{}
 		for _, kv := range sv.Value {
+			present[kv.Key()] = true
 			switch v := kv.(type) {
 			case *dns.SVCBMandatory:
+				mandatory = v.Code
 				for _, k := range v.Code {
 					if !svcbUnderstood[k] {
 						ignored = append(ignored, "mandatory "+k.String())
@@ -99,6 +103,13 @@ func svcbEndpoints(answer, extra []dns.RR, owner string) (eps []svcbEP,
 				hints = append(hints, v.Hint...)
 			case *dns.SVCBDoHPath:
 				path = v.Template
+			}
+		}
+		for _, k := range mandatory {
+			if !present[k] {
+				ignored = append(ignored, "mandatory "+k.String()+
+					" absent")
+				usable = false
 			}
 		}
 		if !usable {
@@ -167,7 +178,8 @@ func dedup(s []string) []string {
 
 // chooseAddrs picks where an endpoint's queries go: the target's own
 // addresses among the candidates, if any, so the load stays where it
-// was aimed; else the candidates; else the target's own.
+// was aimed; else the candidates; else the target's own, which only
+// a "." or resolver.arpa target, standing for the target, reaches.
 func chooseAddrs(candidates, own []net.IP) []net.IP {
 	var both []net.IP
 	for _, c := range candidates {
@@ -363,9 +375,11 @@ func discover(target string) (*discovery, error) {
 			cands = ep.hints
 		}
 		// Never ask A or AAAA for resolver.arpa (RFC 9462 section
-		// 4), nor for the _dns owner a "." target stands for.
-		if len(cands) == 0 && !strings.EqualFold(ep.target, owner) &&
-			!dns.IsSubDomain(resolverArpa, ep.target) {
+		// 4), nor for the _dns owner a "." target stands for: those
+		// stand for the target itself.
+		named := !strings.EqualFold(ep.target, owner) &&
+			!dns.IsSubDomain(resolverArpa, ep.target)
+		if len(cands) == 0 && named {
 			cands, _ = lookupIP(ep.target)
 		}
 		var ok []net.IP
@@ -373,6 +387,14 @@ func discover(target string) (*discovery, error) {
 			if familyOK(ip) {
 				ok = append(ok, ip)
 			}
+		}
+		if len(ok) == 0 && named {
+			// The service is at its target's addresses: with
+			// none, of the family asked for, it is not used, not
+			// sent to the address discovery asked.
+			d.ignored = append(d.ignored, "no address for "+
+				strings.TrimSuffix(ep.target, "."))
+			continue
 		}
 		// TLS sends and checks the target name, never resolver.arpa
 		// (RFC 9462 section 6.3), nor a _dns owner name.
@@ -393,6 +415,7 @@ func discover(target string) (*discovery, error) {
 				port: ep.port, sni: sni, httpHost: httpHost, path: ep.path})
 		}
 	}
+	d.ignored = dedup(d.ignored)
 	if d.ddr {
 		for i := range d.eps {
 			judge(&d.eps[i], own[0])
@@ -561,7 +584,8 @@ func discoverTargets(names []string, qnames []string, probe bool,
 			}, stats.get(t.key, e.kind)))
 		}
 		if len(t.eps) == 0 {
-			log.Printf("discover %s: nothing usable, target dropped", name)
+			fmt.Fprintf(w, "discover %s: nothing usable, target dropped\n",
+				name)
 			continue
 		}
 		if probe {

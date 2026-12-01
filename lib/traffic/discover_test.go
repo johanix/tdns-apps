@@ -36,6 +36,8 @@ func TestSVCBEndpoints(t *testing.T) {
 		owner+" 300 IN SVCB 1 dns.example.net. alpn=dot,doq port=8853 ipv4hint=192.0.2.9",
 		// Unknown mandatory key: the whole record is skipped.
 		owner+" 300 IN SVCB 1 dns.example.net. alpn=dot mandatory=key65000 key65000=x",
+		// A mandatory key it does not hold: malformed, skipped.
+		owner+" 300 IN SVCB 1 dns.example.net. alpn=dot mandatory=port",
 		// h2 without dohpath is not DoH (RFC 9461 section 5).
 		owner+" 300 IN SVCB 3 other.example.net. alpn=h2",
 		owner+" 300 IN SVCB 4 other.example.net. port=853",
@@ -65,7 +67,8 @@ func TestSVCBEndpoints(t *testing.T) {
 		t.Errorf("endpoints\n got %v\nwant %v", got, want)
 	}
 	for _, w := range []string{"alpn h3", "mandatory key65000",
-		"h2 without dohpath", "no alpn", "alpn foo"} {
+		"mandatory port absent", "h2 without dohpath", "no alpn",
+		"alpn foo"} {
 		if !strings.Contains(strings.Join(ignored, ","), w) {
 			t.Errorf("ignored %v, want it to say %q", ignored, w)
 		}
@@ -266,5 +269,32 @@ func TestDiscoveredDoHHostIsAnAuthority(t *testing.T) {
 	}
 	if got := ts[0].eps[0].dohURL; got != "https://[::1]:1/dns-query" {
 		t.Errorf("URL %q", got)
+	}
+}
+
+// A named SVCB target with no address, of the family asked for, is
+// not used. It used to fall back to the address discovery asked,
+// which DNS never gave for it; only "." stands for the target.
+func TestNamedTargetWithoutAddressIsLeftOut(t *testing.T) {
+	withQueryGlobals(t)
+	trafficPort = fakeResolver(t, map[string][]string{
+		"_dns.resolver.arpa.": {
+			"_dns.resolver.arpa. 60 IN SVCB 1 v6only.example.test. " +
+				"alpn=dot ipv6hint=2001:db8::53",
+			"_dns.resolver.arpa. 60 IN SVCB 2 . alpn=dot port=1"},
+	})
+	ipv4Only = true
+	d, err := discover("127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.eps) != 1 || d.eps[0].port != 1 ||
+		d.eps[0].ip.String() != "127.0.0.1" {
+		t.Errorf("endpoints %+v, want only dot at 127.0.0.1:1", d.eps)
+	}
+	if !strings.Contains(strings.Join(d.ignored, ","),
+		"no address for v6only.example.test") {
+		t.Errorf("ignored %v, want it to name v6only.example.test",
+			d.ignored)
 	}
 }

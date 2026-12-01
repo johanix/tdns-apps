@@ -42,8 +42,9 @@ tdns-traffic run --shape arch --max 3000 --cycle 90s \
 tdns-traffic run --max 500 -t 127.0.0.1 --port 5300 \
    --transport tcp --qname example.com
 
-# Over DoQ, DoT and UDP in turn, two connections each, and never
-# more than 800 queries a second in all:
+# Over DoQ, DoT and UDP in turn, two connections each for DoQ and
+# DoT (UDP takes a new socket per query), and never more than 800
+# queries a second in all:
 tdns-traffic run --max 5000 --max-qps 800 -t 192.0.2.1 \
    --transport doq:8853,dot,udp --conns 2 --qname example.com
 
@@ -133,7 +134,9 @@ Many networks block a client that sends too many queries.
 `--max-qps N` is a hard ceiling for that: the queries per second of
 the whole process, over all targets, transports and qnames, in every
 command, the probes, discovery and target lookups included (a lookup
-of a target name counts as two, A and AAAA). It overrides everything
+of a target name counts as two, A and AAAA, an estimate: the system
+resolver may send more, for search domains or retries, and those
+the ceiling does not see). It overrides everything
 else that sets a rate: `--max`, the shape, `battery --rate`. TLS and
 QUIC handshakes are not queries and do not count.
 
@@ -155,7 +158,11 @@ max-qps 800: planned 4991 qps (1 x 4991), capped to 1 x 800
 ```
 
 A query whose slot would be more than a second away is not sent,
-and counted.
+and counted. When the ceiling or the in-flight cap cuts a second
+short, the target that goes first moves on every slot, so it is not
+always the same targets that lose. A ceiling changed by a reconfigure
+takes effect at once: the queries waiting for slots at the old rate
+take new ones at the new rate.
 
 #### Reconfiguring a running server
 
@@ -207,10 +214,12 @@ and UDP to 5300.
 
 Queries to each target go round-robin over the list, so each
 transport gets an equal share; list one twice to give it twice the
-share. The rotation shifts by one each time it lines up with the
+share. When the number of names and the number of transports share
+a factor, the rotation shifts by one each time it lines up with the
 rotation over the names again, so that every name meets every
 transport (with 3 zones and 3 transports, plain round-robin would
-send each zone over one transport only).
+send each zone over one transport only). Otherwise, one name among
+them, it is plain round-robin.
 
 Connections are kept open, so a load test measures queries and not
 handshakes:
@@ -230,10 +239,11 @@ handshakes:
 - **udp**: a new socket per query, as a stub resolver would.
 
 `--conns N` opens N connections per target per transport (default
-1). A connection that fails or is closed by the server is opened
-again by the next query that needs it, with backoff between failed
-attempts (100ms doubling to 5s), and each reopening is counted as a
-reconnect.
+1; UDP has none to keep). A connection that fails or is closed by
+the server is opened again by the next query that needs it, with
+backoff between failed attempts (100ms doubling to 5s), and each
+reopening is counted as a reconnect. For DoH, `net/http` opens it
+again, and the backoff covers the connect, not the TLS handshake.
 
 Certificates are not verified by default, since load is usually sent
 to servers by address. `--tls-verify` turns verification on. The
@@ -263,12 +273,16 @@ an `h2` record without `dohpath` is not used, RFC 9461 section 5),
 template, expanded for POST: `/dns-query{?dns}` is `/dns-query`).
 `h3` and unknown alpns are logged and left out. A record that makes a
 key mandatory that tdns-traffic does not understand is skipped (RFC
-9462 section 3). AliasMode is followed once.
+9462 section 3), and so is one that makes mandatory a key it does
+not hold (RFC 9460 section 8). AliasMode is followed once.
 
 The addresses of the target name come from the additional section,
 then the hints, then by resolving the name, never for resolver.arpa.
 When the target's own address is among them, only that is used, so
-the load stays where it was aimed. `-4` and `-6` apply.
+the load stays where it was aimed. `-4` and `-6` apply. A target
+name with no address left is not used, and listed as ignored; only
+a `.` target (and one under resolver.arpa) stands for the address
+that was asked, and falls back to it.
 
 Each endpoint found through resolver.arpa gets a verdict, from a
 handshake that counts as no query:

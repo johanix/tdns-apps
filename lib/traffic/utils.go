@@ -130,8 +130,11 @@ func getNames() []string {
 }
 
 // lookupIP resolves name, taking two --max-qps slots (A and AAAA) if
-// that means asking the resolver: the ceiling counts every query this
-// process causes, not only the ones it sends itself.
+// that means asking the resolver: the ceiling counts the queries this
+// process causes, not only the ones it sends itself. Two is an
+// estimate: the system resolver may send more (search domains,
+// retries), and the ceiling does not see those. Lookups are of
+// target names, at start and on a reconfigure, not under load.
 func lookupIP(name string) ([]net.IP, error) {
 	if ip := net.ParseIP(name); ip != nil {
 		return []net.IP{ip}, nil
@@ -221,7 +224,7 @@ func CurrentDGA(dgaalg, seed, basename string) string {
 	default:
 		log.Fatalf("Unknown DGA algorithm: %s", dgaalg)
 	}
-	return name + "." + basename
+	return under(name, basename)
 }
 
 // sendDGAQueries sends one query for name to each target, without

@@ -205,3 +205,91 @@ func TestCapAndCeilingTakeNothingFromEachOther(t *testing.T) {
 		t.Errorf("%d counted as not sent, want 6", n)
 	}
 }
+
+// Raising the ceiling frees a query waiting for a slot at the old
+// rate; lowering it gives up the slots reserved at the old rate.
+// Both used to wait for, or keep, the old slots.
+func TestCeilingChangeTakesEffectAtOnce(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes a second")
+	}
+	l := &limiter{}
+	l.set(1)
+	l.take(nil) // the next slot is a second away
+	start := time.Now()
+	waited := make(chan time.Duration, 1)
+	go func() { l.wait(); waited <- time.Since(start) }()
+	time.Sleep(50 * time.Millisecond)
+	l.set(100)
+	if d := <-waited; d > 300*time.Millisecond {
+		t.Errorf("raised to 100: the waiter took %v", d)
+	}
+
+	// Five queries at 10 qps reserve slots 0 to 400ms out; at 20ms
+	// the ceiling drops to 1, and only one of the four still waiting
+	// goes out before a second has passed.
+	l.set(10)
+	done := make(chan struct{})
+	var mu sync.Mutex
+	var at []time.Duration
+	var wg sync.WaitGroup
+	start = time.Now()
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if l.take(done) {
+				mu.Lock()
+				at = append(at, time.Since(start))
+				mu.Unlock()
+			}
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	l.set(1)
+	time.Sleep(600 * time.Millisecond)
+	mu.Lock()
+	early := len(at)
+	mu.Unlock()
+	close(done)
+	wg.Wait()
+	if early > 2 {
+		t.Errorf("lowered to 1: %d queries in 600ms (%v), want 2",
+			early, at)
+	}
+}
+
+// When the in-flight cap cuts a second short, it is not always the
+// same targets that lose: the target that goes first moves on.
+func TestPaceRotatesTheFirstTarget(t *testing.T) {
+	addrs := []string{"192.0.2.1:53", "192.0.2.2:53", "192.0.2.3:53",
+		"192.0.2.4:53"}
+	var mu sync.Mutex
+	got := map[string]int{}
+	for lead := range addrs {
+		release := make(chan struct{})
+		s := newSender(1) // only the first query of the slot is sent
+		s.exchange = func(ep *endpoint, m *dns.Msg) (*dns.Msg, error) {
+			mu.Lock()
+			got[ep.addr]++
+			mu.Unlock()
+			<-release
+			return new(dns.Msg).SetReply(m), nil
+		}
+		p := testPlan(addrs, []string{"a.example."}, 1, 0)
+		p.lead = lead
+		if sent, _ := s.pace(time.Now().Add(-time.Second), p); sent != 1 {
+			t.Fatalf("lead %d: sent %d, want 1", lead, sent)
+		}
+		close(release)
+		s.wait(time.Second)
+		s.stop()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, a := range addrs {
+		if got[a] != 1 {
+			t.Errorf("%s sent %d of 4 seconds, want 1: %v", a, got[a], got)
+		}
+	}
+}

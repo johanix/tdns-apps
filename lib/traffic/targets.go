@@ -34,22 +34,27 @@ type target struct {
 // The names rotate too, nnames of them, so plain k mod transports
 // would give a name the same transport every time when the counts
 // share a factor (3 zones over 3 transports: each zone always over
-// one). So the rotation shifts by one each time the two line up
+// one). So then the rotation shifts by one each time the two line up
 // again: every name meets every transport, and each transport still
-// gets its share.
+// gets its share. Counts with no common factor, one name among them,
+// meet every pair as they are, and get plain round-robin.
 func (t *target) pick(nnames int) *endpoint {
 	k := t.next.Add(1) - 1
 	n := uint64(len(t.eps))
-	period := lcm(uint64(max(nnames, 1)), n)
+	nn := uint64(max(nnames, 1))
+	g := gcd(nn, n)
+	if g == 1 {
+		return t.eps[k%n]
+	}
+	period := nn / g * n
 	return t.eps[(k+k/period)%n]
 }
 
-func lcm(a, b uint64) uint64 {
-	x, y := a, b
-	for y != 0 {
-		x, y = y, x%y
+func gcd(a, b uint64) uint64 {
+	for b != 0 {
+		a, b = b, a%b
 	}
-	return a / x * b
+	return a
 }
 
 func targetKeys(ts []*target) []string {

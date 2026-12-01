@@ -331,3 +331,36 @@ func TestStartupReport(t *testing.T) {
 		t.Errorf("parent showed %q", shown.String())
 	}
 }
+
+// A reconfigure's reply says how it moves the ceiling from where the
+// reconfigures before it leave it. It read the limiter, which a
+// reconfigure still queued for the run loop has not reached.
+func TestReconfigureReplyCountsQueuedCeiling(t *testing.T) {
+	defer ceiling.set(0)
+	ceiling.set(0)
+	path := filepath.Join(shortSocketDir(t), "c.sock")
+	cs, err := listenControl(path, make(chan struct{}),
+		make(chan extendReq), make(chan ControlCommand, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go cs.serve()
+	t.Cleanup(cs.close)
+	// Nothing takes from reconfigCh: both stay queued.
+	for _, c := range []struct {
+		ceiling int
+		want    string
+	}{
+		{100, "Reconfigured. max-qps none -> 100."},
+		{200, "Reconfigured. max-qps 100 -> 200."},
+	} {
+		resp, err := sendCommandTo(path,
+			ControlCommand{Action: "run", QPSCeiling: c.ceiling})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Message != c.want {
+			t.Errorf("reply %q, want %q", resp.Message, c.want)
+		}
+	}
+}

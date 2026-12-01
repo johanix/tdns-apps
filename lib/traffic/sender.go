@@ -53,6 +53,7 @@ type plan struct {
 	names   []string  // fully qualified
 	qps     int       // queries per target in this second
 	rot     int       // index into names of the second's first query
+	lead    int       // index into targets of the first slot's first
 	queryOpts
 }
 
@@ -65,6 +66,7 @@ type generator struct {
 	names   []string
 	opts    queryOpts
 	rot     int
+	lead    int
 	caps    capLog
 
 	// stopWhenEmpty ends the process when the last target is
@@ -97,11 +99,15 @@ func (g *generator) second(qps int) {
 		names:     g.names,
 		qps:       qps,
 		rot:       g.rot,
+		lead:      g.lead,
 		queryOpts: g.opts,
 	}
 	go g.s.pace(time.Now(), p)
 	if len(g.names) > 0 {
 		g.rot = (g.rot + qps) % len(g.names)
+	}
+	if len(g.targets) > 0 {
+		g.lead = (g.lead + qps) % len(g.targets)
 	}
 }
 
@@ -154,7 +160,10 @@ func slotOffset(i, n int) time.Duration {
 // pace sends p.qps queries to each target over the second that begins
 // at start: slot i is due at start + i/qps seconds and sends one query
 // to every target, taking names in rotation from p.rot on. So each
-// target gets p.qps queries, spread over the names.
+// target gets p.qps queries, spread over the names. Which target goes
+// first moves on by one each slot, from p.lead: when the ceiling or
+// the in-flight cap cuts a second short, the same targets do not lose
+// every time.
 //
 // A slot whose time has already come is sent at once, so a late
 // wake-up bunches queries up without losing them. pace never waits for
@@ -192,7 +201,9 @@ func (s *sender) pace(start time.Time, p plan) (sent, skipped int) {
 			return sent, skipped
 		}
 		name := p.names[(p.rot+i)%len(p.names)]
-		for _, target := range p.targets {
+		n := len(p.targets)
+		for j := range n {
+			target := p.targets[(p.lead+i+j)%n]
 			switch s.send(p.queryOpts, target, name, len(p.names)) {
 			case nil:
 				sent++
@@ -248,7 +259,7 @@ func (s *sender) send(o queryOpts, t *target, name string, nnames int) error {
 		qt = pickQType()
 	}
 	if o.randomLabel || (o.prefixPct > 0 && rand.Intn(100) < o.prefixPct) {
-		name = randomLabel(8) + "." + name
+		name = under(randomLabel(8), name)
 	}
 	ep := t.pick(nnames)
 	go func() {

@@ -635,12 +635,19 @@ func (c *doqConduit) close() { c.r.close() }
 
 // dohConduit is one HTTP/2 connection with keep-alive: its own
 // transport, allowed a single connection to the host, so --conns
-// counts connections and not transports.
+// counts connections and not transports. net/http opens it again
+// when it is lost; failed connects back off as for the other
+// transports, so a server that is down is not asked at every query.
 type dohConduit struct {
 	ep     *endpoint
 	client *http.Client
 	tr     *http.Transport
 	dials  atomic.Int64
+
+	mu       sync.Mutex
+	backoff  time.Duration
+	nextDial time.Time
+	lastErr  error
 }
 
 func newDoHConduit(ep *endpoint) *dohConduit {
@@ -648,7 +655,11 @@ func newDoHConduit(ep *endpoint) *dohConduit {
 	d := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
 	c.tr = &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if err := c.held(); err != nil {
+				return nil, err
+			}
 			conn, err := d.DialContext(ctx, network, addr)
+			c.dialed(err)
 			if err != nil {
 				return nil, err
 			}
@@ -709,6 +720,30 @@ func (c *dohConduit) exchange(m *dns.Msg, deadline time.Time) (*dns.Msg, error) 
 		return nil, err
 	}
 	return r, nil
+}
+
+// held returns errBackoff while a failed connect backs off.
+func (c *dohConduit) held() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Now().Before(c.nextDial) {
+		return fmt.Errorf("%w: %v", errBackoff, c.lastErr)
+	}
+	return nil
+}
+
+// dialed notes how a connect went: a failure doubles the backoff,
+// from minBackoff to maxBackoff, and a success clears it.
+func (c *dohConduit) dialed(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastErr = err
+	if err != nil {
+		c.backoff = min(max(2*c.backoff, minBackoff), maxBackoff)
+		c.nextDial = time.Now().Add(c.backoff)
+		return
+	}
+	c.backoff = 0
 }
 
 func (c *dohConduit) close() { c.tr.CloseIdleConnections() }

@@ -8,6 +8,7 @@ package traffic
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -53,7 +54,8 @@ func TestParseTransports(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"", "quic", "dot:0", "dot:70000", "udp:x",
-		"udp,,tcp", "discover,udp", "discover:53", "h3"} {
+		"udp,,tcp", "discover,udp", "discover:53", "h3",
+		"discover,discover"} {
 		if _, _, err := parseTransports(bad); err == nil {
 			t.Errorf("%q: no error", bad)
 		}
@@ -294,6 +296,27 @@ func TestPickSpreadsNamesOverTransports(t *testing.T) {
 	}
 }
 
+// Counts with no common factor, one name among them, get plain
+// round-robin: one name over udp,tcp went U T T U U T T U.
+func TestPickIsPlainRoundRobinForCoprimeCounts(t *testing.T) {
+	for _, c := range []struct{ names, transports int }{
+		{1, 2}, {1, 3}, {5, 3}, {3, 4},
+	} {
+		tg := &target{}
+		for i := 0; i < c.transports; i++ {
+			tg.eps = append(tg.eps, &endpoint{kind: fmt.Sprint(i)})
+		}
+		for k := 0; k < 4*c.names*c.transports; k++ {
+			if got, want := tg.pick(c.names).kind,
+				fmt.Sprint(k%c.transports); got != want {
+				t.Errorf("%d names, %d transports: query %d over %s, "+
+					"want %s", c.names, c.transports, k, got, want)
+				break
+			}
+		}
+	}
+}
+
 // quic-go returns its stream limit error as a pointer; the skip must
 // see it either way, or a full peer shows as errors.
 func TestStreamLimitIsSeen(t *testing.T) {
@@ -500,5 +523,28 @@ func TestDoHOverIPv6WithAddressHost(t *testing.T) {
 	want := fmt.Sprintf("[::1]:%d HTTP/2.0", port)
 	if got, _ := host.Load().(string); got != want {
 		t.Errorf("server saw %q, want %q", got, want)
+	}
+}
+
+// A refused DoH connect backs off too: it used to be tried again by
+// every query, and net/http gave it no backoff of its own.
+func TestDoHDialBackoff(t *testing.T) {
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close() // nothing listens there now
+	ep := newEndpoint(endpointConfig{kind: kindDoH,
+		ip: net.ParseIP("127.0.0.1"), port: port, host: "127.0.0.1",
+		conns: 1}, &epStats{})
+	defer ep.close()
+	m := new(dns.Msg)
+	m.SetQuestion("a.example.", dns.TypeA)
+	if _, err := ep.exchange(m); err == nil || errors.Is(err, errBackoff) {
+		t.Fatalf("first query: %v, want a refused connect", err)
+	}
+	start := time.Now()
+	_, err := ep.exchange(m)
+	if !errors.Is(err, errBackoff) || time.Since(start) > 50*time.Millisecond {
+		t.Errorf("second query: %v after %v, want an at-once backoff "+
+			"error", err, time.Since(start))
 	}
 }
