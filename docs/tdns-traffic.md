@@ -278,7 +278,11 @@ not from how the target was written.
    if the answer is truncated or none comes. Like every discovery
    query it takes a `--max-qps` slot and carries `--privacy`.
 2. **The RA bit of the response, whatever its rcode, gives the
-   type:** set, a resolver; clear, an auth server.
+   type:** set, a resolver; clear, an auth server. One exception: a
+   resolver-style answer to `_dns.resolver.arpa.` proves a resolver,
+   whatever RA says, since only resolvers answer that special-use
+   name (RFC 9462). Quad9 answers it with RA clear. The report then
+   says `resolver (answers resolver.arpa)`.
 3. **The right question** for a resolver is `_dns.resolver.arpa.`,
    for an auth server `_dns.<its name>`.
 4. **A positive answer is used when its style agrees with the type,**
@@ -351,8 +355,10 @@ server the mix a tdns resolver would:
   | `udp:0,dot:30` | 0% | dot 100% |
   | `dot:1` | 100% | none |
 
-- `doh` is used only where its record has a `dohpath`, which DoH
-  needs; otherwise it is listed as ignored.
+- `doh` goes to its record's `dohpath`, or, with none, to
+  `--doh-path` (default `/dns-query`), as tdns-imr does: it reads no
+  `dohpath`, and posts to `/dns-query`. (An alpn `h2` record still
+  needs a `dohpath`, RFC 9461 section 5.)
 - A transport with no address of the family asked for is left out,
   as if the signal did not name it, and the shares are worked out
   over the rest. A transport at several addresses splits its share

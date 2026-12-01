@@ -359,6 +359,52 @@ func TestDiscoverResolverByAddress(t *testing.T) {
 	}
 }
 
+// A resolver-style answer to _dns.resolver.arpa proves a resolver,
+// whatever RA says: Quad9 answers it with RA clear. RA still decides
+// every other answer.
+func TestDiscoverResolverArpaProvesResolver(t *testing.T) {
+	withQueryGlobals(t)
+	f := &fakeServer{ra: false, answers: map[string][]string{
+		"_dns.resolver.arpa.": {"_dns.resolver.arpa. 60 IN SVCB 1 . " +
+			"alpn=dot port=1"},
+	}}
+	f.target(t)
+	d := mustDiscover(t, "127.0.0.1")
+	if d.stype != typeResolver || d.judge != judgeByAddress ||
+		epsString(d) != "dot@127.0.0.1:1" || f.total() != 1 {
+		t.Fatalf("discovery %+v after %d questions", d, f.total())
+	}
+	lines := report(t, d)
+	if lines[0] != "discover 127.0.0.1: resolver (answers resolver.arpa): "+
+		"ok: 1 endpoint" ||
+		lines[1] != "  asked _dns.resolver.arpa. SVCB: resolver-style signal" {
+		t.Errorf("report:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// A negative answer to it, with RA clear, is still an auth server.
+	withQueryGlobals(t)
+	g := &fakeServer{rcodes: map[string]int{"_dns.resolver.arpa.": dns.RcodeNameError}}
+	g.target(t)
+	if d = mustDiscover(t, "127.0.0.1"); d.stype != typeAuth {
+		t.Errorf("NXDOMAIN with RA clear: %s", d.stype)
+	}
+
+	// From the system resolver it proves nothing about the target.
+	withQueryGlobals(t)
+	o := "_dns.ns1.example.test."
+	h := &fakeServer{rcodes: map[string]int{o: dns.RcodeRefused}}
+	h.target(t)
+	serverName = "ns1.example.test"
+	res := &fakeServer{ra: true, answers: map[string][]string{
+		o: {o + " 60 IN SVCB 1 . alpn=dot"}}}
+	resAddr := res.start(t, "127.0.0.1:0")
+	systemResolver = func() string { return resAddr }
+	if d = mustDiscover(t, "127.0.0.1"); d.stype != typeAuth ||
+		d.outcome != "no transport signal" {
+		t.Errorf("system resolver's answer: %+v", d)
+	}
+}
+
 // RA set, asked by name: the wrong question, but the resolver
 // recursed and gave the public record (RFC 9462 section 5). It is
 // used, judged by name, and resolver.arpa is never asked.

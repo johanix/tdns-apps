@@ -263,8 +263,8 @@ func alpnEndpoints(recs []svcbRecord) (eps []svcbEP, ignored []string) {
 
 // ootsEndpoints are the transports of an auth-style signal that may
 // get a share of the load: udp, and each encrypted transport with a
-// weight above 1 (doh only where its record has a dohpath, which DoH
-// needs). The records are combined as tdns-imr combines them
+// weight above 1. doh goes to its record's dohpath, or with none to
+// --doh-path (default /dns-query), as tdns-imr does. The records are combined as tdns-imr combines them
 // (ootsCombine). do53 is dropped from a record with a target or a
 // port, which it never carries. udp with no weight in the signal is
 // at the server's own address, on the port discovery asked on; its
@@ -302,9 +302,21 @@ func ootsEndpoints(recs []svcbRecord) (eps []svcbEP, udp, offered int,
 		if p == 0 && (!r.dot || isEncrypted(kind)) {
 			p = defaultPort(kind)
 		}
-		return svcbEP{kind: kind, port: p, target: r.target,
-			prio: r.sv.Priority, path: r.path, hints: r.hints,
-			extra: r.extra, weight: w}
+		e := svcbEP{kind: kind, port: p, target: r.target,
+			prio: r.sv.Priority, hints: r.hints, extra: r.extra, weight: w}
+		if kind == kindDoH {
+			e.path = r.path
+			if e.path == "" {
+				// tdns-imr reads no dohpath and posts to /dns-query
+				// (tdns v2/core/dnsclient.go, exchangeDoH): the
+				// --doh-path default.
+				e.path = dohPath
+				if e.path == "" {
+					e.path = "/dns-query"
+				}
+			}
+		}
+		return e
 	}
 	if udp >= 0 {
 		eps = append(eps, ep(kindUDP, recs[from[kindUDP]], udp))
@@ -319,9 +331,6 @@ func ootsEndpoints(recs []svcbRecord) (eps []svcbEP, udp, offered int,
 			ignored = append(ignored, fmt.Sprintf("tcp:%d (optional only)", w))
 		case w <= 1:
 			ignored = append(ignored, fmt.Sprintf("%s:%d not used", k, w))
-		case k == kindDoH && recs[from[k]].path == "":
-			offered++
-			ignored = append(ignored, "doh without dohpath")
 		default:
 			offered++
 			eps = append(eps, ep(k, recs[from[k]], int(w)))
@@ -609,11 +618,27 @@ func (d *discovery) read(server, qname, via string, r *dns.Msg,
 		r, err = svcbQuery(server, a)
 		rep = reply{qname: qname, owner: a}
 		rep.take(r, err)
+		d.proveResolver(server, rep)
 		d.note(a, alias, d.describe(rep))
 		return rep
 	}
+	d.proveResolver(server, rep)
 	d.note(qname, via, d.describe(rep))
 	return rep
+}
+
+// proveResolver makes the target a resolver when it gave a
+// resolver-style answer to _dns.resolver.arpa, whatever its RA bit
+// said: only a resolver answers that special-use name (RFC 9462
+// section 4). Quad9 answers it with RA clear. It counts only for an
+// answer from the target itself, first question or second.
+func (d *discovery) proveResolver(server string, rep reply) {
+	if server != d.server || d.stype == typeResolver ||
+		!strings.EqualFold(rep.qname, "_dns."+resolverArpa) ||
+		!rep.matches(typeResolver) {
+		return
+	}
+	d.stype, d.why = typeResolver, "answers resolver.arpa"
 }
 
 // take fills in the reply from response r and error err.
@@ -638,7 +663,9 @@ func (rep *reply) take(r *dns.Msg, err error) {
 //     with a name (a hostname, or --server-name), else
 //     _dns.resolver.arpa SVCB (RFC 9462 section 4).
 //  2. The RA bit of the response, whatever its rcode, gives the type:
-//     set, a resolver; clear, an auth server.
+//     set, a resolver; clear, an auth server. But a resolver-style
+//     answer to _dns.resolver.arpa proves a resolver, whatever RA says
+//     (proveResolver).
 //  3. The right question for a resolver is _dns.resolver.arpa, for an
 //     auth server _dns.<name>.
 //  4. A positive answer whose style agrees with the type is used,

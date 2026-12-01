@@ -57,6 +57,8 @@ func TestOOTSShares(t *testing.T) {
 		{"tcp:100,dot:30", "udp:70 dot:30"},
 		// A weight above 100 reads as 100.
 		{"dot:200", "dot:100"},
+		// doh needs no dohpath in an oots signal.
+		{"dot:20,doq:40,doh:40", "dot:20 doq:40 doh:40"},
 	} {
 		if got := sharesOf(t, c.oots); got != c.want {
 			t.Errorf("oots=%q: %s, want %s", c.oots, got, c.want)
@@ -111,16 +113,45 @@ func TestOOTSEndpointsIgnored(t *testing.T) {
 		o+` 60 IN SVCB 1 . alpn=dot`,
 	), nil, o)
 	want := []string{`oots token "foo"`, "do53 with a target or port",
-		"record without oots", "tcp:20 (optional only)", "dot:1 not used",
-		"doh without dohpath"}
+		"record without oots", "tcp:20 (optional only)", "dot:1 not used"}
 	if strings.Join(s.ignored, "|") != strings.Join(want, "|") {
 		t.Errorf("ignored\n got %q\nwant %q", s.ignored, want)
 	}
 	// do53:50 gave udp:50, at "." on the discovery port; the explicit
-	// tcp:20 won over it.
-	if len(s.eps) != 1 || s.eps[0].kind != kindUDP || s.eps[0].weight != 50 ||
-		s.eps[0].port != 0 || s.udp != 50 || s.offered != 1 {
+	// tcp:20 won over it. doh, with no dohpath, is used.
+	if len(s.eps) != 2 || s.eps[0].kind != kindUDP || s.eps[0].weight != 50 ||
+		s.eps[0].port != 0 || s.udp != 50 || s.offered != 1 ||
+		s.eps[1].kind != kindDoH {
 		t.Errorf("signal %+v", s)
+	}
+}
+
+// doh in an oots signal with no dohpath goes to --doh-path, default
+// /dns-query, as tdns-imr does (it reads no dohpath), and gets its
+// share. A record's own dohpath wins. alpn h2 still needs one.
+func TestOOTSDoHWithoutDohpath(t *testing.T) {
+	saved := dohPath
+	t.Cleanup(func() { dohPath = saved })
+	o := "_dns.ns1.example.test."
+	for _, c := range []struct{ doh, rec, want string }{
+		{"", ` . oots="doh:40"`, "/dns-query"},
+		{"/q", ` . oots="doh:40"`, "/q"},
+		{"/q", ` . oots="doh:40" dohpath=/own{?dns}`, "/own{?dns}"},
+	} {
+		dohPath = c.doh
+		s := readSignal(rrs(t, o+" 60 IN SVCB 1"+c.rec), nil, o)
+		if len(s.eps) != 2 || s.eps[1].kind != kindDoH ||
+			s.eps[1].path != c.want || s.eps[1].port != 443 {
+			t.Errorf("--doh-path %q, %s: %+v", c.doh, c.rec, s.eps)
+		}
+	}
+	if got := sharesOf(t, "doh:40"); got != "udp:60 doh:40" {
+		t.Errorf("doh:40: %s, want udp:60 doh:40", got)
+	}
+	s := readSignal(rrs(t, "_dns.resolver.arpa. 60 IN SVCB 1 . alpn=h2"),
+		nil, "_dns.resolver.arpa.")
+	if len(s.eps) != 0 {
+		t.Errorf("alpn h2 without dohpath used: %+v", s.eps)
 	}
 }
 
