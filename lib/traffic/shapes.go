@@ -3,6 +3,7 @@ package traffic
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 )
 
@@ -84,21 +85,37 @@ func GetShape(name string) (ShapeFunc, error) {
 	return entry.Fn, nil
 }
 
-// AvailableShapes returns a comma-separated list of shape names.
-func AvailableShapes() string {
-	names := make([]string, 0, len(shapeRegistry))
+// peaksDesc describes "peaks", which is not in shapeRegistry because
+// it takes a parameter.
+const peaksDesc = "Repeated parabolic peaks (use --peaks N)"
+
+// shapeNames returns every shape name, "peaks" included, sorted: the
+// registry is a map, and a list that reorders itself on every --help
+// is hard to read.
+func shapeNames() []string {
+	names := make([]string, 0, len(shapeRegistry)+1)
 	for name := range shapeRegistry {
 		names = append(names, name)
 	}
-	return strings.Join(names, ", ")
+	names = append(names, "peaks")
+	sort.Strings(names)
+	return names
+}
+
+// AvailableShapes returns a comma-separated list of shape names.
+func AvailableShapes() string {
+	return strings.Join(shapeNames(), ", ")
 }
 
 // ListShapes returns a formatted multi-line description of all shapes.
 func ListShapes() string {
 	var sb strings.Builder
-	for name, entry := range shapeRegistry {
-		fmt.Fprintf(&sb, "  %-15s %s\n", name, entry.Desc)
+	for _, name := range shapeNames() {
+		desc := peaksDesc
+		if entry, ok := shapeRegistry[name]; ok {
+			desc = entry.Desc
+		}
+		fmt.Fprintf(&sb, "  %-15s %s\n", name, desc)
 	}
-	fmt.Fprintf(&sb, "  %-15s %s\n", "peaks", "Repeated parabolic peaks (use --peaks N)")
 	return sb.String()
 }
