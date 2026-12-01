@@ -1,7 +1,8 @@
 # tdns-traffic — DNS Traffic Generator
 
 A DNS query load generator with configurable QPS shapes, designed
-for testing nameserver performance under various traffic patterns.
+for testing nameserver performance under various traffic patterns,
+over UDP, TCP, DoT, DoQ and DoH with kept-open connections.
 
 ## Build
 
@@ -29,7 +30,7 @@ owns, so the app decides its own hierarchy: `tdns-traffic run`, not
 ```
 # Simple run (foreground, trapezoid shape):
 tdns-traffic run --shape trapezoid --max 5000 --cycle 2m \
-   -t 10.0.0.1 --qname example.com
+   -t 192.0.2.1 --qname example.com
 
 # With a qname file, a random prefix on 20% of the queries and a
 # mix of query types:
@@ -41,9 +42,23 @@ tdns-traffic run --shape arch --max 3000 --cycle 90s \
 tdns-traffic run --max 500 -t 127.0.0.1 --port 5300 \
    --transport tcp --qname example.com
 
+# Over DoQ, DoT and UDP in turn, two connections each, and never
+# more than 800 queries a second in all:
+tdns-traffic run --max 5000 --max-qps 800 -t 192.0.2.1 \
+   --transport doq:8853,dot,udp --conns 2 --qname example.com
+
+# Over whatever encrypted transports the server says it offers:
+tdns-traffic run --max 1000 -t ns1.example.com \
+   --transport discover --zones example.com --random-label
+
+# A fixed battery of 10000 queries, then the counts:
+tdns-traffic battery @192.0.2.1 --transport doq:1234 \
+   --random-label --qtype random --count 10000 \
+   example.com example.net example.org
+
 # As a background server (requires --maxtime):
 tdns-traffic run --server --maxtime 1h --shape sine \
-   --max 2000 -t 10.0.0.1 --qname example.com \
+   --max 2000 -t 192.0.2.1 --qname example.com \
    --logfile /tmp/traffic.log
 ```
 
@@ -59,15 +74,24 @@ shape.
 |------|-------------|
 | `--shape NAME` | QPS shape (default: `trapezoid`) |
 | `--peaks N` | Number of peaks per cycle (for `peaks` shape, default: 3) |
-| `-m, --max N` | Peak queries per second per target, over all qnames (default: 1000); see [Rate](#rate) |
+| `-m, --max N` | The shape's peak: queries per second per target, over all qnames (default: 1000); see [Rate](#rate). Not a ceiling: that is `--max-qps` |
+| `--max-qps N` | Hard ceiling on the queries per second of the whole process, over all targets, transports and qnames; see [The ceiling](#the-ceiling---max-qps) (default: 0, none) |
 | `--cycle DUR` | Duration of one cycle (default: 2m) |
 | `-t, --targets` | Target nameserver IPs or hostnames (comma-separated or repeated); a hostname means all its addresses |
-| `--port N` | Port to send to on every target (default: 53) |
+| `--port N` | Port for every transport that has no `:port` of its own (default: the transport's: 53, 853 or 443) |
 | `-4`, `-6` | Only the IPv4, or only the IPv6, addresses of the targets |
 | `--qname NAME` | Single domain name to query |
 | `--qname-file FILE` | File with base qnames, one per line |
+| `--zones A,B,...` | Zones to query under, instead of `--qname`, `--qname-file` or the config |
+| `--random-label` | A random leftmost label on the name of every query |
+| `--labels-file FILE` | Labels, one per line (`#` comments), each put on every zone (or qname) |
 | `--qtype TYPE` | RR type to ask for (default: `A`); `random` draws a type per query from a weighted mix of A, AAAA, MX, TXT, NS, SOA, CNAME, SRV, PTR, DS and DNSKEY |
-| `--transport T` | `udp` (default), `tcp`, or `both` (alternating per query) |
+| `--transport LIST` | `name[:port]` items, comma-separated: `udp` (default), `tcp`, `dot`, `doq`, `doh`; `both` is `udp,tcp`; or `discover`. See [Transports](#transports) |
+| `--conns N` | Connections per target per transport, for tcp, dot, doq and doh (default: 1) |
+| `--tls-verify` | Verify TLS certificates (default: not verified) |
+| `--server-name NAME` | TLS server name, and the name discovery asks about, for targets given as addresses |
+| `--doh-path PATH` | DoH path (default: `/dns-query`) |
+| `--ddr-strict` | With `discover` through resolver.arpa, refuse unverified endpoints |
 | `--random-prefix N` | Prepend a random 8-character label to the qname of N% of the queries (0-100, default: 0) |
 | `--server` | Fork to background (requires `--maxtime`) |
 | `--maxtime DUR` | Maximum run time, counted from the start of the run (required with `--server`) |
@@ -86,28 +110,225 @@ a burst, and the generator does not wait for one answer before it
 sends the next query, so a slow server does not lower the rate it is
 offered. Each query waits at most 1s for its answer, and at most
 10000 queries wait at once (fewer if the open-file limit is lower,
-since each holds a socket). A query that would go past that cap is
-not sent, and the log says how many were not sent in that second:
+since a UDP query holds a socket). A query that would go past that
+cap is not sent, and the log says how many were not sent in that
+second:
 
 ```
 in-flight cap 10000 reached: 1834 of 12000 queries not sent
 ```
 
-Query errors are logged once a second per target, as a count and the
-last error. Answers are not otherwise checked or counted.
+Query errors are logged once a second per endpoint (transport and
+address), as a count and the last error. When the run ends it logs
+the counts per transport: sent, answered, rcodes, timeouts, errors
+and reconnects (see [Counts](#counts)).
 
 A target that answers "no route to host" is dropped from the next
 second on.
+
+#### The ceiling: `--max-qps`
+
+Many networks block a client that sends too many queries.
+`--max-qps N` is a hard ceiling for that: the queries per second of
+the whole process, over all targets, transports and qnames, in every
+command, the probes, discovery and target lookups included (a lookup
+of a target name counts as two, A and AAAA). It overrides everything
+else that sets a rate: `--max`, the shape, `battery --rate`. TLS and
+QUIC handshakes are not queries and do not count.
+
+The two are different things:
+
+- `--max` is the shape's peak, **per target**. Two targets at
+  `--max 3000` get 6000 qps between them at the peak.
+- `--max-qps` is the **total** for the process, whatever the shape,
+  the targets and the transports.
+
+It is enforced where every query leaves: a token bucket with a burst
+of 1, so no one-second window holds more than N+1 queries. Each
+second's plan is also cut to the ceiling's share per target, so the
+bucket is a guarantee rather than the bottleneck. The log says when
+the ceiling starts or stops cutting the plan, not every second:
+
+```
+max-qps 800: planned 4991 qps (1 x 4991), capped to 1 x 800
+```
+
+A query whose slot would be more than a second away is not sent,
+and counted.
 
 #### Reconfiguring a running server
 
 If a server instance is already running, `run` sends it the new
 settings instead of starting a second instance. Shape, peaks, max,
-cycle, targets, qnames, qtype, port, transport, random prefix and
-`-4`/`-6` all take the new invocation's values, defaults included,
-and the targets are resolved and probed again. `--maxtime` and
-`--logfile` are ignored on a reconfigure, and `run` says so; use
-`extend` to change the time limit.
+max-qps, cycle, targets, qnames (with `--zones` and `--labels-file`
+applied), random label, qtype, port, transport list, conns,
+tls-verify, server-name, doh-path, ddr-strict, random prefix and
+`-4`/`-6` all take the new invocation's values, defaults included.
+The targets are resolved (or discovered) and probed again, new
+connections are opened, and the old ones are closed once the queries
+in flight on them are done. `--maxtime` and `--logfile` are ignored
+on a reconfigure, and `run` says so; use `extend` to change the time
+limit.
+
+Defaults included means a reconfigure without `--max-qps` lifts the
+ceiling. The reply says so whenever the ceiling changes:
+
+```
+Reconfigured. max-qps 800 -> none.
+```
+
+#### Transports
+
+`--transport` is a comma-separated list of `name[:port]` items:
+
+| Transport | What | Default port |
+|-----------|------|--------------|
+| `udp` | plain DNS over UDP | 53 |
+| `tcp` | plain DNS over TCP | 53 |
+| `dot` | DNS over TLS (RFC 7858) | 853 |
+| `doq` | DNS over QUIC (RFC 9250) | 853 |
+| `doh` | DNS over HTTPS, HTTP/2 (RFC 8484) | 443 |
+
+`both` stays as a name for `udp,tcp`. An item's own port wins; else
+an explicitly given `--port`; else the transport's default. So
+`--transport doq:8853,dot,udp --port 5300` sends DoQ to 8853, and DoT
+and UDP to 5300.
+
+Queries to each target go round-robin over the list, so each
+transport gets an equal share; list one twice to give it twice the
+share. The rotation shifts by one each time it lines up with the
+rotation over the names again, so that every name meets every
+transport (with 3 zones and 3 transports, plain round-robin would
+send each zone over one transport only).
+
+Connections are kept open, so a load test measures queries and not
+handshakes:
+
+- **tcp** and **dot**: one kept-open connection, the queries
+  pipelined over it and the answers matched by ID (RFC 7766).
+- **doq**: one QUIC connection, with a new bidirectional stream per
+  query: a 2-byte length prefix, message ID 0, and a FIN after the
+  query (RFC 9250). Streams are opened without waiting: a query that
+  finds the peer's stream limit reached is not sent, and counted as
+  skipped, like the in-flight cap.
+- **doh**: `POST application/dns-message` to `--doh-path`, over
+  `net/http` with keep-alive and HTTP/2.
+- **udp**: a new socket per query, as a stub resolver would.
+
+`--conns N` opens N connections per target per transport (default
+1). A connection that fails or is closed by the server is opened
+again by the next query that needs it, with backoff between failed
+attempts (100ms doubling to 5s), and each reopening is counted as a
+reconnect.
+
+Certificates are not verified by default, since load is usually sent
+to servers by address. `--tls-verify` turns verification on. The
+name sent in SNI, and verified, is the target's hostname, or
+`--server-name` for a target given as an address.
+
+#### Discovery
+
+`--transport discover` asks each target which encrypted transports
+it offers, over plain DNS (`--port`, else 53), and uses **every**
+transport it offers, round-robin, not only the one of the highest
+priority.
+
+- **A server by name** (the target is a hostname, or an address with
+  `--server-name`): it asks for `_dns.<name> SVCB`, the tdns transport
+  signal, in the naming of RFC 9461, the same pattern as RFC 9462
+  section 5. If the target has no answer, the system resolver is
+  asked: an authoritative server need not serve the zone its `_dns`
+  name is in.
+- **A resolver** (the target is an address, and there is no
+  `--server-name`): it asks the target for `_dns.resolver.arpa. SVCB`
+  (RFC 9462 section 4, Discovery of Designated Resolvers).
+
+From ServiceMode records it takes alpn `dot`, `doq` and `h2` (DoH;
+an `h2` record without `dohpath` is not used, RFC 9461 section 5),
+`port` (default per alpn), `ipv4hint`/`ipv6hint` and `dohpath` (a URI
+template, expanded for POST: `/dns-query{?dns}` is `/dns-query`).
+`h3` and unknown alpns are logged and left out. A record that makes a
+key mandatory that tdns-traffic does not understand is skipped (RFC
+9462 section 3). AliasMode is followed once.
+
+The addresses of the target name come from the additional section,
+then the hints, then by resolving the name, never for resolver.arpa.
+When the target's own address is among them, only that is used, so
+the load stays where it was aimed. `-4` and `-6` apply.
+
+Each endpoint found through resolver.arpa gets a verdict, from a
+handshake that counts as no query:
+
+- **verified** (RFC 9462 section 4.2): the certificate chain verifies,
+  and the certificate holds the resolver's address in an iPAddress
+  subjectAltName;
+- **opportunistic** (section 4.3): the resolver's address is private
+  or local, and the endpoint is at that same address;
+- **unverified**: neither. It is warned about and used anyway;
+  `--ddr-strict` refuses it.
+
+What was found is printed verdict first:
+
+```
+discover 192.0.2.1: ok: 3 endpoints
+  asked _dns.resolver.arpa. SVCB
+  doh 192.0.2.1:443 verified dns.example.net /dns-query{?dns}
+  dot 192.0.2.1:853 verified dns.example.net
+  doq 192.0.2.1:853 verified dns.example.net
+  ignored: alpn h3
+```
+
+`run` writes it to the log, `battery` to stdout.
+
+### `battery`
+
+```
+tdns-traffic battery @ADDR [@ADDR ...] [flags] ZONE [ZONE ...]
+```
+
+Sends a fixed number of queries and counts what came back. Dig-style:
+the `@` arguments are the targets (`-t` works too), and the other
+arguments are the zones the names are made from.
+
+| Flag | Description |
+|------|-------------|
+| `--random-label` | A random leftmost label on a zone for every query |
+| `--labels-file FILE` | Every label in the file on every zone |
+| `--count N` | Total queries (default: one pass over the `--labels-file` names at each target, else 1000) |
+| `--rate R` | Queries per second over all targets (default: 100), never over `--max-qps` |
+
+With neither `--random-label` nor `--labels-file`, the zones
+themselves are asked. `--qtype random` gives the mix of query types,
+and `--transport` (`discover` included), `--port`, `--conns`, `-4`/`-6`
+and the TLS flags work as for `run`. Queries go round-robin over the
+targets; a name goes to every target before the next name, so a
+count of names times targets asks every target every name once.
+There is no server mode; ^C stops early and still prints the counts.
+
+```
+tdns-traffic battery @192.0.2.1 --transport doq:1234 \
+   --random-label --qtype random --count 10000 \
+   example.com example.net example.org
+```
+
+#### Counts
+
+`battery` prints, at the end, per transport, and per target when there
+are several: queries sent, answered, the rcodes, timeouts, errors and
+reconnects. Plain counts: no latency, no loss statistics. Queries not
+sent at all (in-flight cap, `--max-qps`, no QUIC stream free) are
+counted as skipped.
+
+```
+battery: ok: 3000 of 3000 answered
+                 sent answered timeouts   errors   reconn
+udp              1000     1000        0        0        0
+  NOERROR 667  NXDOMAIN 333
+dot              1000     1000        0        0        0
+  NOERROR 666  NXDOMAIN 334
+doq              1000     1000        0        0        0
+  NOERROR 667  NXDOMAIN 333
+```
 
 ### `stop`
 
@@ -141,8 +362,8 @@ ramp phases must be at least 1s. The rate means the same as for
 Domain Generation Algorithm mode. Generates query names
 algorithmically using MD5+time or linear numbering, and each second
 sends one query for the current name to each target, honouring
-`--qtype`, `--port` and `--transport`. The name changes every 5
-seconds.
+`--qtype`, `--port`, `--transport` and `--max-qps`. The name changes
+every 5 seconds.
 
 | Flag | Description |
 |------|-------------|
@@ -210,8 +431,8 @@ traffic:
       - example.net
 ```
 
-Names from the config file are used when neither `--qname` nor
-`--qname-file` is specified.
+Names from the config file are used when none of `--zones`,
+`--qname` and `--qname-file` is specified.
 
 ## License
 
