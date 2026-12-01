@@ -122,7 +122,7 @@ func TestCapLogOnlyOnChange(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != 2 ||
 		!strings.Contains(lines[0], "planned 900 qps (1 x 900), capped to 1 x 800") ||
-		!strings.Contains(lines[1], "planned 700 qps, under the ceiling") {
+		!strings.Contains(lines[1], "max-qps 800: planned 700 qps, not capped") {
 		t.Errorf("want one line on capping, one on release, got:\n%s",
 			buf.String())
 	}

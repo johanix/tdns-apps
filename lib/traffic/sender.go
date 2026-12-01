@@ -181,7 +181,7 @@ func (s *sender) pace(start time.Time, p plan) (sent, skipped int) {
 		}
 		name := p.names[(p.rot+i)%len(p.names)]
 		for _, target := range p.targets {
-			switch s.send(p.queryOpts, target, name) {
+			switch s.send(p.queryOpts, target, name, len(p.names)) {
 			case nil:
 				sent++
 			case errCeiling:
@@ -215,7 +215,7 @@ var (
 //
 // Every query of a run leaves through here, which is what makes the
 // ceiling a guarantee.
-func (s *sender) send(o queryOpts, t *target, name string) error {
+func (s *sender) send(o queryOpts, t *target, name string, nnames int) error {
 	if !ceiling.take(s.done) {
 		s.notSent.Add(1)
 		return errCeiling
@@ -233,7 +233,7 @@ func (s *sender) send(o queryOpts, t *target, name string) error {
 	if o.randomLabel || (o.prefixPct > 0 && rand.Intn(100) < o.prefixPct) {
 		name = randomLabel(8) + "." + name
 	}
-	ep := t.pick()
+	ep := t.pick(nnames)
 	go func() {
 		defer func() { <-s.sem }()
 		m := new(dns.Msg)

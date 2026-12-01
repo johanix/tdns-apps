@@ -117,7 +117,8 @@ var seed, basename, dgaalg string
 // binary is called tdns-traffic, so its subcommands are `run`, `stop` and so
 // on, not `traffic run`.
 func Commands() []*cobra.Command {
-	return []*cobra.Command{RunCmd, StopCmd, ExtendCmd, StatusCmd, RampUpCmd, DGACmd}
+	return []*cobra.Command{RunCmd, StopCmd, ExtendCmd, StatusCmd, RampUpCmd,
+		DGACmd, BatteryCmd}
 }
 
 // RegisterFlags attaches the flags shared by every command above to fs, which
@@ -157,4 +158,12 @@ func RegisterFlags(fs *pflag.FlagSet) {
 	RunCmd.Flags().BoolVar(&serverMode, "server", false, "Run as a background server (detach from terminal)")
 	RunCmd.Flags().StringVar(&logFile, "logfile", "", "Log file (default: stderr; useful with --server)")
 	RunCmd.Flags().DurationVar(&maxTime, "maxtime", 0, "Maximum run time (required for --server, e.g. 30m, 2h)")
+	RunCmd.Flags().StringSliceVar(&zonesFlag, "zones", nil, "Zones to query under, comma-separated (instead of --qname,\n--qname-file or the config); see --random-label, --labels-file")
+
+	for _, c := range []*cobra.Command{RunCmd, BatteryCmd} {
+		c.Flags().BoolVar(&randomLabelFlag, "random-label", false, "Put a random leftmost label on the name of every query")
+		c.Flags().StringVar(&labelsFile, "labels-file", "", "File of labels, one per line, each put on every zone (name)")
+	}
+	BatteryCmd.Flags().IntVar(&batteryCount, "count", 1000, "Total queries (default: one pass over the labels-file names\nat each target, else 1000)")
+	BatteryCmd.Flags().IntVar(&batteryRate, "rate", 100, "Queries per second, over all targets (never over --max-qps)")
 }

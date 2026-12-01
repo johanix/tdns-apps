@@ -30,6 +30,10 @@ type ControlCommand struct {
 	Names           []string `json:"names,omitempty"`
 	RandomPrefixPct int      `json:"random_prefix_pct,omitempty"`
 
+	// For "run": a random label on every query (--random-label). The
+	// names already carry --zones and --labels-file.
+	RandomLabel bool `json:"random_label,omitempty"`
+
 	// For "run": the --transport list, and how to connect. An empty
 	// Transport, DoHPath or zero Conns keeps the server's own.
 	Transport  string `json:"transport,omitempty"`

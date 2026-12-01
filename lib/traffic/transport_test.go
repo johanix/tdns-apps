@@ -8,6 +8,7 @@ package traffic
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -254,5 +255,38 @@ func TestDialBackoff(t *testing.T) {
 	if err == nil || time.Since(start) > 50*time.Millisecond {
 		t.Errorf("second query: %v after %v, want an at-once backoff "+
 			"error", err, time.Since(start))
+	}
+}
+
+// Round-robin over the transports, with names rotating beside it:
+// each transport gets its share, and every name meets every
+// transport, whatever the two counts.
+func TestPickSpreadsNamesOverTransports(t *testing.T) {
+	for _, c := range []struct{ names, transports int }{
+		{3, 3}, {4, 2}, {6, 3}, {1, 3}, {5, 3}, {2, 4},
+	} {
+		tg := &target{}
+		for i := 0; i < c.transports; i++ {
+			tg.eps = append(tg.eps, &endpoint{kind: fmt.Sprint(i)})
+		}
+		rounds := c.names * c.transports * 4
+		met := map[[2]string]int{}
+		share := map[string]int{}
+		for k := 0; k < rounds; k++ {
+			name := fmt.Sprint(k % c.names)
+			ep := tg.pick(c.names)
+			met[[2]string{name, ep.kind}]++
+			share[ep.kind]++
+		}
+		if len(met) != c.names*c.transports {
+			t.Errorf("%d names, %d transports: %d pairs met, want %d",
+				c.names, c.transports, len(met), c.names*c.transports)
+		}
+		for kind, n := range share {
+			if n != rounds/c.transports {
+				t.Errorf("%d names, %d transports: transport %s got "+
+					"%d of %d", c.names, c.transports, kind, n, rounds)
+			}
+		}
 	}
 }

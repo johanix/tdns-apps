@@ -156,11 +156,16 @@ func (t *statsTable) report(w io.Writer, what string, extraSkipped int64) {
 	if total.answered == 0 {
 		verdict = "failed"
 	}
-	fmt.Fprintf(w, "%s: %s: %d sent, %d answered, %d timeouts, %d errors",
-		what, verdict, total.sent, total.answered, total.timeouts,
-		total.errors)
-	if total.skipped > 0 {
-		fmt.Fprintf(w, ", %d skipped", total.skipped)
+	fmt.Fprintf(w, "%s: %s: %d of %d answered", what, verdict,
+		total.answered, total.sent)
+	for _, x := range []struct {
+		n    int64
+		what string
+	}{{total.timeouts, "timeouts"}, {total.errors, "errors"},
+		{total.skipped, "skipped"}} {
+		if x.n > 0 {
+			fmt.Fprintf(w, ", %d %s", x.n, x.what)
+		}
 	}
 	fmt.Fprintln(w)
 

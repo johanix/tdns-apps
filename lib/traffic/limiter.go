@@ -124,8 +124,8 @@ func (c *capLog) note(planned, allowed, ntargets, limit int) {
 			limit, planned*ntargets, ntargets, planned, ntargets, allowed)
 		c.capped = allowed
 	case allowed == planned && c.capped != 0:
-		log.Printf("max-qps %d: planned %d qps, under the ceiling",
-			limit, planned*ntargets)
+		log.Printf("max-qps %s: planned %d qps, not capped",
+			ceilingString(limit), planned*ntargets)
 		c.capped = 0
 	}
 }

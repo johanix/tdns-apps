@@ -30,8 +30,26 @@ type target struct {
 	next atomic.Uint64
 }
 
-func (t *target) pick() *endpoint {
-	return t.eps[(t.next.Add(1)-1)%uint64(len(t.eps))]
+// pick returns the endpoint for the next query to t, round-robin.
+// The names rotate too, nnames of them, so plain k mod transports
+// would give a name the same transport every time when the counts
+// share a factor (3 zones over 3 transports: each zone always over
+// one). So the rotation shifts by one each time the two line up
+// again: every name meets every transport, and each transport still
+// gets its share.
+func (t *target) pick(nnames int) *endpoint {
+	k := t.next.Add(1) - 1
+	n := uint64(len(t.eps))
+	period := lcm(uint64(max(nnames, 1)), n)
+	return t.eps[(k+k/period)%n]
+}
+
+func lcm(a, b uint64) uint64 {
+	x, y := a, b
+	for y != 0 {
+		x, y = y, x%y
+	}
+	return a / x * b
 }
 
 func targetKeys(ts []*target) []string {

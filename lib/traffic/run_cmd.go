@@ -111,7 +111,7 @@ func runTraffic(cmd *cobra.Command, args []string) {
 	// Load qnames early so we can send them to a running server.
 	names := loadNames()
 	if len(names) == 0 {
-		log.Fatal("No qnames specified (use --qname, --qname-file, or config)")
+		log.Fatal("No qnames specified (use --zones, --qname, --qname-file, or config)")
 	}
 
 	// If a server is already running, send new config to it.
@@ -161,7 +161,8 @@ func runTraffic(cmd *cobra.Command, args []string) {
 		s:       s,
 		targets: targets,
 		names:   names,
-		opts:    queryOpts{qtype: qtype, prefixPct: randomPrefixPct},
+		opts: queryOpts{qtype: qtype, prefixPct: randomPrefixPct,
+			randomLabel: randomLabelFlag},
 	}
 	// On the way out: stop sending, let the last answers come in,
 	// and log the counts.
@@ -297,6 +298,7 @@ func reconfigCommand(names []string) ControlCommand {
 		ServerName:      serverName,
 		DoHPath:         dohPath,
 		DDRStrict:       ddrStrict,
+		RandomLabel:     randomLabelFlag,
 	}
 }
 
@@ -317,6 +319,8 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 	}
 	randomPrefixPct = c.RandomPrefixPct
 	g.opts.prefixPct = c.RandomPrefixPct
+	randomLabelFlag = c.RandomLabel
+	g.opts.randomLabel = c.RandomLabel
 	if len(c.Names) > 0 {
 		g.names = c.Names
 	}
@@ -382,13 +386,27 @@ func resolveShape() ShapeFunc {
 	return fn
 }
 
-// loadNames returns qnames from --qname-file, --qname flag, or config,
-// fully qualified.
+// loadNames returns the qnames, fully qualified: --zones, or
+// --qname-file, --qname or the config, each name with every label of
+// --labels-file on it if one is given.
 func loadNames() []string {
-	if qnameFile != "" {
-		return loadQnameFile(qnameFile)
+	checkNameFlags()
+	var base []string
+	switch {
+	case len(zonesFlag) > 0:
+		if qnameFile != "" || trafficQName != "" {
+			log.Fatal("use --zones or --qname/--qname-file, not both")
+		}
+		base = fqdns(zonesFlag)
+	case qnameFile != "":
+		base = loadQnameFile(qnameFile)
+	default:
+		base = getNames()
 	}
-	return getNames()
+	if len(base) == 0 {
+		return nil
+	}
+	return withLabels(base)
 }
 
 // loadQnameFile reads a text file with one qname per line.
