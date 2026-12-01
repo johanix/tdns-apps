@@ -1,14 +1,18 @@
 /*
  * Pins the fixes to the rate model, target removal, extend, the
- * --server child marking, the rampup step and reconfigure.
+ * --server child marking, the rampup steps, reconfigure and the
+ * checks on --transport and --random-prefix.
  */
 
 package traffic
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
 	"math"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -303,32 +307,67 @@ func TestDetachedChildMarking(t *testing.T) {
 	}
 }
 
-func TestRampStepIsClampedAndNeedsASecond(t *testing.T) {
+// A ramp takes one step a second for its length (it used to take one
+// more when the step divided --max), ends at --max going up and at 0
+// going down, and ends early when it is longer than --max seconds.
+func TestRampLastsItsPhase(t *testing.T) {
 	for _, c := range []struct {
-		max  int
-		d    time.Duration
-		want int
+		max   int
+		d     time.Duration
+		steps int
 	}{
-		{1000, 60 * time.Second, 16},
-		{10, 60 * time.Second, 1}, // was 0: an endless ramp
-		{0, 10 * time.Second, 1},
-		{5, time.Second, 5},
+		{1000, 60 * time.Second, 60},
+		{5, time.Second, 1}, // was 2: 0 and 5
+		{7, 3 * time.Second, 3},
+		{10, 60 * time.Second, 10}, // a step is at least 1 qps
+		{0, 10 * time.Second, 0},
 	} {
-		got, err := rampStep(c.max, c.d)
-		if err != nil || got != c.want {
-			t.Errorf("rampStep(%d, %v) = %d, %v; want %d", c.max, c.d, got, err, c.want)
+		n, err := rampSteps(c.max, c.d)
+		if err != nil || n != c.steps {
+			t.Errorf("rampSteps(%d, %v) = %d, %v; want %d",
+				c.max, c.d, n, err, c.steps)
+			continue
 		}
-		// The ramp loop must end.
-		steps := 0
-		for qps := 0; qps <= c.max; qps += got {
-			if steps++; steps > c.max+1 {
-				t.Fatalf("rampStep(%d, %v): ramp does not end", c.max, c.d)
+		up, down := rampRates(c.max, n, true), rampRates(c.max, n, false)
+		if len(up) != n || len(down) != n {
+			t.Errorf("max %d %v: %d up and %d down steps, want %d",
+				c.max, c.d, len(up), len(down), n)
+			continue
+		}
+		if n == 0 {
+			continue
+		}
+		if up[n-1] != c.max || down[n-1] != 0 {
+			t.Errorf("max %d %v: up ends %d, down ends %d",
+				c.max, c.d, up[n-1], down[n-1])
+		}
+		for i := 1; i < n; i++ {
+			if up[i] < up[i-1] || down[i] > down[i-1] {
+				t.Errorf("max %d %v: not monotonic: %v %v",
+					c.max, c.d, up, down)
+				break
 			}
 		}
 	}
 	for _, d := range []time.Duration{0, 500 * time.Millisecond} {
-		if _, err := rampStep(1000, d); err == nil {
-			t.Errorf("rampStep(1000, %v): no error for a sub-second phase", d)
+		if _, err := rampSteps(1000, d); err == nil {
+			t.Errorf("rampSteps(1000, %v): no error for a sub-second phase", d)
+		}
+	}
+}
+
+func TestTransportIsChecked(t *testing.T) {
+	for in, want := range map[string]string{
+		"udp": "udp", "TCP": "tcp", " both ": "both",
+	} {
+		if got, err := parseTransport(in); err != nil || got != want {
+			t.Errorf("parseTransport(%q) = %q, %v; want %q",
+				in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "quic", "tcp,udp"} {
+		if _, err := parseTransport(in); err == nil {
+			t.Errorf("parseTransport(%q): no error", in)
 		}
 	}
 }
@@ -383,5 +422,99 @@ func TestReconfigureCarriesQueryFlags(t *testing.T) {
 	}
 	if maxQPS != 700 || shapeName != "sine" {
 		t.Errorf("max %d shape %s, want 700 sine", maxQPS, shapeName)
+	}
+}
+
+// A hand-written reconfigure with values the server cannot use must
+// not kill it (an unknown shape used to reach log.Fatal) nor turn an
+// unknown transport into udp: each is logged and the old one kept.
+func TestBadReconfigureKeepsOldValues(t *testing.T) {
+	saved := []any{shapeName, peakCount, trafficTransport, trafficPort,
+		randomPrefixPct, maxQPS}
+	defer func() {
+		shapeName, peakCount = saved[0].(string), saved[1].(int)
+		trafficTransport, trafficPort = saved[2].(string), saved[3].(int)
+		randomPrefixPct, maxQPS = saved[4].(int), saved[5].(int)
+	}()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	shapeName, peakCount, trafficTransport = "peaks", 2, "tcp"
+	trafficPort, randomPrefixPct = 5300, 10
+	g := &generator{s: newSender(1), clients: makeClients("tcp"),
+		prefixPct: 10}
+	fn := applyReconfig(g, ControlCommand{Action: "run", Shape: "nosuch",
+		MaxQPS: 50, Transport: "quic", Port: 70000,
+		RandomPrefixPct: 150})
+	if shapeName != "peaks" || peakCount != 2 {
+		t.Errorf("shape %s/%d, want peaks/2", shapeName, peakCount)
+	}
+	if fn == nil || math.Abs(fn(0.25)-1) > 1e-9 { // peaks(2) tops at 1/4
+		t.Error("returned shape is not the old peaks(2)")
+	}
+	if trafficTransport != "tcp" || len(g.clients) != 1 ||
+		g.clients[0].Net != "tcp" {
+		t.Errorf("transport %s, %d clients; want tcp kept",
+			trafficTransport, len(g.clients))
+	}
+	if trafficPort != 5300 {
+		t.Errorf("port %d, want 5300 kept", trafficPort)
+	}
+	if randomPrefixPct != 10 || g.prefixPct != 10 {
+		t.Errorf("prefix %d/%d, want 10 kept", randomPrefixPct, g.prefixPct)
+	}
+	if maxQPS != 50 {
+		t.Errorf("max %d, want the valid 50 taken", maxQPS)
+	}
+	for _, want := range []string{"nosuch", "quic", "70000", "150"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("log does not mention %s:\n%s", want, buf.String())
+		}
+	}
+
+	// A good one is taken, transport in lower case.
+	applyReconfig(g, ControlCommand{Action: "run", Shape: "sine",
+		MaxQPS: 50, Transport: "BOTH"})
+	if shapeName != "sine" || trafficTransport != "both" ||
+		len(g.clients) != 2 {
+		t.Errorf("shape %s transport %s clients %d; want sine both 2",
+			shapeName, trafficTransport, len(g.clients))
+	}
+}
+
+// GetShape("peaks") used to fail with a message that listed peaks.
+func TestShapeForPeaks(t *testing.T) {
+	if fn, err := shapeFor("Peaks", 2); err != nil || fn == nil {
+		t.Errorf("shapeFor(Peaks, 2): %v", err)
+	}
+	_, err := GetShape("peaks")
+	if err == nil || !strings.Contains(err.Error(), "PeaksShape") {
+		t.Errorf("GetShape(peaks) = %v, want a pointer to PeaksShape", err)
+	}
+	if _, err := shapeFor("nosuch", 3); err == nil {
+		t.Error("shapeFor(nosuch): no error")
+	}
+}
+
+// run idles when the last target is dropped, and says so once; the
+// per-second line no longer lists every target.
+func TestLastTargetDroppedIsLoggedOnce(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	g := &generator{s: newSender(1), names: []string{"a.example."},
+		targets: []string{"192.0.2.1:53"}, clients: makeClients("udp")}
+	g.s.noteError("192.0.2.1:53",
+		errors.New("connect: no route to host"))
+	g.second(0)
+	g.second(0)
+	out := buf.String()
+	if n := strings.Count(out, "no targets left"); n != 1 {
+		t.Errorf("%d \"no targets left\" lines, want 1:\n%s", n, out)
+	}
+	if strings.Contains(out, "[192.0.2.1:53]") {
+		t.Errorf("target list logged every second:\n%s", out)
 	}
 }

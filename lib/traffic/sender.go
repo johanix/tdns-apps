@@ -61,15 +61,27 @@ type generator struct {
 	qtype     uint16
 	prefixPct int
 	rot       int
+
+	// stopWhenEmpty ends the process when the last target is
+	// dropped. Only run can be given new targets (a reconfigure);
+	// rampup would wait for them forever.
+	stopWhenEmpty bool
 }
 
 // second starts one second of queries at qps per target, after
 // dropping the targets found unreachable since the previous second.
 // It does not wait for the second to pass.
 func (g *generator) second(qps int) {
+	had := len(g.targets)
 	g.targets = g.s.collect(g.targets)
-	log.Printf("Sending %d qps to each of %d targets: %v",
-		qps, len(g.targets), g.targets)
+	if had > 0 && len(g.targets) == 0 {
+		if g.stopWhenEmpty {
+			log.Fatal("no targets left: stopping")
+		}
+		log.Print("no targets left: idle until reconfigured")
+	}
+	log.Printf("sending %d qps to each of %d targets",
+		qps, len(g.targets))
 	p := plan{
 		targets:   g.targets,
 		names:     g.names,
@@ -264,9 +276,7 @@ func (s *sender) collect(targets []string) []string {
 	if len(kept) == len(targets) {
 		return targets
 	}
-	if len(kept) == 0 {
-		log.Printf("no targets left: idle until reconfigured")
-	} else {
+	if len(kept) > 0 {
 		log.Printf("targets now: %v", kept)
 	}
 	return kept

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -121,11 +122,20 @@ type extendReq struct {
 	reply chan ControlResponse
 }
 
+// extendWait is how long an extend waits for the run loop to take it.
+var extendWait = 3 * time.Second
+
 // controlServer is the server-side state that handles incoming commands.
 type controlServer struct {
 	listener net.Listener
 
-	// Channels for communicating with the run loop.
+	// lock is held for as long as the server runs: whoever holds it
+	// owns the socket. See listenControl.
+	lock *os.File
+
+	// Channels for communicating with the run loop. extendCh is
+	// unbuffered: an extend the loop has taken is one it answers at
+	// once, and one it has not taken is not applied.
 	stopCh     chan struct{}
 	extendCh   chan extendReq
 	reconfigCh chan ControlCommand
@@ -136,53 +146,91 @@ type controlServer struct {
 }
 
 // errSocketInUse is returned by newControlServer when another process
-// already answers on the control socket.
-var errSocketInUse = errors.New("another tdns-traffic answers there")
+// holds the control socket.
+var errSocketInUse = errors.New("in use by another tdns-traffic")
 
 func newControlServer(stopCh chan struct{}, extendCh chan extendReq, reconfigCh chan ControlCommand) (*controlServer, error) {
 	return listenControl(SocketPath, stopCh, extendCh, reconfigCh)
 }
 
-// listenControl listens on the unix socket at path. A socket file that
-// nothing answers on is stale and is removed first; one that answers
-// belongs to a running server, and is left alone.
+// listenControl takes the unix socket at path, or refuses with
+// errSocketInUse. Taking it is one step: a lock on path+".lock", held
+// until close, decides who owns the socket. Of two runs starting at
+// once one gets it, and the other neither listens nor removes the
+// socket the first has just made. A socket file the lock holder finds
+// is stale and is replaced, unless something answers on it (a
+// tdns-traffic from before the lock).
 func listenControl(path string, stopCh chan struct{}, extendCh chan extendReq,
 	reconfigCh chan ControlCommand) (*controlServer, error) {
+	lock, err := lockControl(path)
+	if err != nil {
+		return nil, err
+	}
 	if answersAt(path) {
+		lock.Close()
 		return nil, fmt.Errorf("%s: %w", path, errSocketInUse)
 	}
 	os.Remove(path)
 
 	listener, err := net.Listen("unix", path)
 	if err != nil {
+		lock.Close()
 		return nil, fmt.Errorf("cannot listen on %s: %v", path, err)
 	}
 
 	return &controlServer{
 		listener:   listener,
+		lock:       lock,
 		stopCh:     stopCh,
 		extendCh:   extendCh,
 		reconfigCh: reconfigCh,
 	}, nil
 }
 
-// serve accepts connections until the listener is closed. Closing a
-// unix listener removes its socket file, so serve does not remove it
-// again: by then the path may belong to another server.
-func (cs *controlServer) serve() {
-	defer cs.listener.Close()
+// lockControl takes the lock that guards the socket at path, without
+// waiting. The kernel drops it when the process dies, so a run that
+// was killed leaves no lock behind; the lock file itself stays.
+func lockControl(path string) (*os.File, error) {
+	f, err := os.OpenFile(path+".lock",
+		os.O_RDONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0644)
+	if err != nil {
+		return nil, fmt.Errorf("control lock: %v", err)
+	}
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%s: %w", path, errSocketInUse)
+		}
+		return nil, fmt.Errorf("control lock %s.lock: %v", path, err)
+	}
+	return f, nil
+}
 
+// serve accepts connections until close. An accept that fails for any
+// other reason (out of descriptors, say) is retried: a server that
+// stopped listening could no longer be stopped.
+func (cs *controlServer) serve() {
 	for {
 		conn, err := cs.listener.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
 		if err != nil {
-			return // listener closed
+			log.Printf("control: accept: %v", err)
+			time.Sleep(100 * time.Millisecond)
+			continue
 		}
 		go cs.handleConn(conn)
 	}
 }
 
+// close closes the listener, which removes the socket file, and then
+// drops the lock. In that order the file removed is this server's: no
+// other run can make its own until the lock is free.
 func (cs *controlServer) close() {
 	cs.listener.Close()
+	cs.lock.Close()
 }
 
 func (cs *controlServer) handleConn(conn net.Conn) {
@@ -216,18 +264,13 @@ func (cs *controlServer) handleConn(conn net.Conn) {
 			break
 		}
 		req := extendReq{by: d, reply: make(chan ControlResponse, 1)}
-		timeout := time.After(3 * time.Second)
 		select {
 		case cs.extendCh <- req:
-			select {
-			case resp = <-req.reply:
-			case <-timeout:
-				resp = ControlResponse{OK: false,
-					Message: "extend: no answer from the run loop"}
-			}
-		case <-timeout:
+			// Taken, so applied: the loop answers at once.
+			resp = <-req.reply
+		case <-time.After(extendWait):
 			resp = ControlResponse{OK: false,
-				Message: "extend: run loop not listening"}
+				Message: "not extended: run loop busy; try again"}
 		}
 
 	case "run":

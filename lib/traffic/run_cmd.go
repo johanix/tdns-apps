@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math/rand"
 	"os"
@@ -99,10 +100,8 @@ func runTraffic(cmd *cobra.Command, args []string) {
 	if cycleDuration <= 0 {
 		log.Fatal("--cycle must be positive")
 	}
-
-	// Enforce --maxtime for server mode.
-	if serverMode && maxTime <= 0 {
-		log.Fatal("--maxtime is required when using --server (to prevent forgotten runaway processes)")
+	if randomPrefixPct < 0 || randomPrefixPct > 100 {
+		log.Fatalf("bad --random-prefix %d: want 0-100", randomPrefixPct)
 	}
 
 	// Resolve the shape function early (before checking for server).
@@ -114,8 +113,14 @@ func runTraffic(cmd *cobra.Command, args []string) {
 		log.Fatal("No qnames specified (use --qname, --qname-file, or config)")
 	}
 
+	// The child that daemonize starts runs with the same arguments,
+	// --server included; this is how it knows not to fork again. Its
+	// parent has just found no server running, so it does not look:
+	// if one has started since, the control socket says so below.
+	child := isDetachedChild()
+
 	// If a server is already running, send new config to it.
-	if ServerRunning() {
+	if !child && ServerRunning() {
 		fmt.Println("Server already running — sending new configuration.")
 		if cmd.Flags().Changed("maxtime") {
 			fmt.Println("--maxtime ignored: server already running; use extend")
@@ -131,9 +136,11 @@ func runTraffic(cmd *cobra.Command, args []string) {
 		return
 	}
 
-	// The child that daemonize starts runs with the same arguments,
-	// --server included; this is how it knows not to fork again.
-	child := isDetachedChild()
+	// Enforce --maxtime for server mode. A reconfigure, above, does
+	// not need it.
+	if serverMode && maxTime <= 0 {
+		log.Fatal("--maxtime is required when using --server (to prevent forgotten runaway processes)")
+	}
 
 	// Set up logging to file if requested.
 	var logOut *os.File
@@ -149,6 +156,14 @@ func runTraffic(cmd *cobra.Command, args []string) {
 	// Server mode: fork to background.
 	if serverMode && !child {
 		daemonize(logOut)
+	}
+
+	// The parent waits until this run is up, and shows the log up to
+	// then, so that a run that cannot start fails where it was started.
+	started := func() {}
+	if child {
+		started = relayStartup(os.NewFile(startupFD, "startup"),
+			log.Writer())
 	}
 
 	targets := resolveTargets(targetList, names)
@@ -173,30 +188,35 @@ func runTraffic(cmd *cobra.Command, args []string) {
 	log.Printf("targets=%d qnames=%d qtype=%s port=%d transport=%s prefix=%d%%",
 		len(targets), len(names), trafficQType, trafficPort,
 		trafficTransport, randomPrefixPct)
+	log.Printf("targets: %v", targets)
 	log.Printf("in-flight cap %d queries, query timeout %v",
 		cap(s.sem), queryTimeout)
 	if maxTime > 0 {
 		log.Printf("Maximum run time: %v", maxTime)
 	}
 
-	// Control channels.
+	// Control channels. extendCh is unbuffered; see controlServer.
 	stopCh := make(chan struct{})
-	extendCh := make(chan extendReq, 1)
+	extendCh := make(chan extendReq)
 	reconfigCh := make(chan ControlCommand, 1)
 
-	// Start the control socket listener.
+	// Start the control socket listener. A run that finds it held
+	// does not start: stop could not reach it, and a second run was
+	// meant to reconfigure the first. A detached run without one
+	// could only be stopped with a signal, so it does not start
+	// either.
 	cs, err := newControlServer(stopCh, extendCh, reconfigCh)
 	switch {
-	case errors.Is(err, errSocketInUse):
-		log.Printf("control socket %v: not taking it over", err)
-		log.Printf("this run has no control socket: stop it with a signal")
+	case errors.Is(err, errSocketInUse) || (err != nil && serverMode):
+		log.Fatalf("not starting: %v", err)
 	case err != nil:
-		log.Printf("Warning: cannot start control socket: %v", err)
+		log.Printf("running without a control socket: %v", err)
 	default:
 		go cs.serve()
 		defer cs.close()
 		log.Printf("Control socket: %s", SocketPath)
 	}
+	started()
 
 	// OS signal handling.
 	sigCh := make(chan os.Signal, 1)
@@ -293,19 +313,30 @@ func reconfigCommand(names []string) ControlCommand {
 // applyReconfig makes a running server take the settings in c, which
 // reconfigCommand built from another invocation's flags, and returns
 // the new shape. The invoking command checked them before sending;
-// whatever is still invalid here is logged and the old value kept,
-// since a bad reconfigure should not kill the server.
+// whatever is still invalid here (a hand-written command, say) is
+// logged and the old value kept, since a bad reconfigure should not
+// kill the server.
 func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 	log.Printf("reconfiguring: shape=%s max=%d cycle=%v qtype=%s port=%d",
 		c.Shape, c.MaxQPS, time.Duration(c.Cycle), c.QType, c.Port)
-	shapeName = c.Shape
-	peakCount = c.Peaks
+	shapeFn, err := shapeFor(c.Shape, c.Peaks)
+	if err != nil {
+		log.Printf("reconfigure: %v; keeping %s", err, shapeName)
+		shapeFn, _ = shapeFor(shapeName, peakCount)
+	} else {
+		shapeName, peakCount = c.Shape, c.Peaks
+	}
 	maxQPS = c.MaxQPS
 	if c.Cycle > 0 {
 		cycleDuration = time.Duration(c.Cycle)
 	}
-	randomPrefixPct = c.RandomPrefixPct
-	g.prefixPct = c.RandomPrefixPct
+	if c.RandomPrefixPct < 0 || c.RandomPrefixPct > 100 {
+		log.Printf("reconfigure: bad random prefix %d%%, keeping %d%%",
+			c.RandomPrefixPct, randomPrefixPct)
+	} else {
+		randomPrefixPct = c.RandomPrefixPct
+		g.prefixPct = c.RandomPrefixPct
+	}
 	if len(c.Names) > 0 {
 		g.names = c.Names
 	}
@@ -323,30 +354,50 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 	} else {
 		ipv4Only, ipv6Only = c.IPv4Only, c.IPv6Only
 	}
-	if c.Port > 0 && c.Port <= 65535 {
+	if c.Port > 65535 || c.Port < 0 {
+		log.Printf("reconfigure: bad port %d, keeping %d",
+			c.Port, trafficPort)
+	} else if c.Port > 0 {
 		trafficPort = c.Port
 	}
 	if c.Transport != "" {
-		trafficTransport = c.Transport
-		g.clients = makeClients(trafficTransport)
+		if t, err := parseTransport(c.Transport); err != nil {
+			log.Printf("reconfigure: %v; keeping %s",
+				err, trafficTransport)
+		} else {
+			trafficTransport = t
+			g.clients = makeClients(t)
+		}
 	}
 	if len(c.Targets) > 0 {
-		g.targets = resolveTargets(c.Targets, g.names)
-		g.s.forget()
+		if t := resolveTargets(c.Targets, g.names); len(t) == 0 {
+			log.Printf("reconfigure: no reachable targets; keeping %d",
+				len(g.targets))
+		} else {
+			g.targets = t
+			g.s.forget()
+			log.Printf("targets: %v", t)
+		}
 	}
-	return resolveShape()
+	return shapeFn
 }
 
 // resolveShape returns the ShapeFunc for the current shapeName/peakCount.
 func resolveShape() ShapeFunc {
-	if strings.ToLower(shapeName) == "peaks" {
-		return PeaksShape(peakCount)
-	}
-	fn, err := GetShape(shapeName)
+	fn, err := shapeFor(shapeName, peakCount)
 	if err != nil {
 		log.Fatal(err)
 	}
 	return fn
+}
+
+// shapeFor returns the shape called name; peaks is the count for
+// "peaks", the one shape that takes one.
+func shapeFor(name string, peaks int) (ShapeFunc, error) {
+	if strings.ToLower(name) == "peaks" {
+		return PeaksShape(peaks), nil
+	}
+	return GetShape(name)
 }
 
 // loadNames returns qnames from --qname-file, --qname flag, or config,
@@ -436,9 +487,49 @@ func selfPath() (string, error) {
 	return exec.LookPath(os.Args[0])
 }
 
-// daemonize starts a detached copy of this process and exits. The copy
-// writes to logOut, the --logfile, or to /dev/null if there is none:
-// the terminal it was started from may be long gone.
+// startupFD is where a detached child finds the pipe on which it
+// reports its startup to the parent.
+const startupFD = 3
+
+// startupDone is the last line of a startup report: the run is up.
+const startupDone = "tdns-traffic: started"
+
+// relayStartup sends the log to pipe as well as to out, until the
+// function it returns is called: that ends the report with startupDone
+// and puts the log back on out alone. If the parent has gone, writes
+// to pipe fail and out still gets every line.
+func relayStartup(pipe io.WriteCloser, out io.Writer) func() {
+	log.SetOutput(io.MultiWriter(out, pipe))
+	return func() {
+		log.SetOutput(out)
+		fmt.Fprintln(pipe, startupDone)
+		pipe.Close()
+	}
+}
+
+// awaitStartup copies a detached child's startup report from r to w
+// and reports whether the child got as far as startupDone. A child
+// that exits first closes its end, and r ends without it.
+func awaitStartup(r io.Reader, w io.Writer) bool {
+	br := bufio.NewReader(r)
+	for {
+		line, err := br.ReadString('\n')
+		if strings.TrimSuffix(line, "\n") == startupDone {
+			return true
+		}
+		io.WriteString(w, line)
+		if err != nil {
+			return false
+		}
+	}
+}
+
+// daemonize starts a detached copy of this process, waits until the
+// copy is up and exits. The copy writes to logOut, the --logfile, or
+// to /dev/null if there is none: the terminal it was started from may
+// be long gone. Until it is up it also reports its log to this process
+// on a pipe, so a copy that cannot start says why here, and this
+// process exits 1.
 func daemonize(logOut *os.File) {
 	exe, err := selfPath()
 	if err != nil {
@@ -452,11 +543,15 @@ func daemonize(logOut *os.File) {
 	if out == nil {
 		out = devnull
 	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		log.Fatalf("cannot detach: %v", err)
+	}
 
 	attr := &os.ProcAttr{
 		Dir:   ".",
 		Env:   childEnv(os.Environ()),
-		Files: []*os.File{devnull, out, out},
+		Files: []*os.File{devnull, out, out, w}, // w is startupFD
 		Sys: &syscall.SysProcAttr{
 			Setsid: true,
 		},
@@ -465,6 +560,11 @@ func daemonize(logOut *os.File) {
 	proc, err := os.StartProcess(exe, os.Args, attr)
 	if err != nil {
 		log.Fatalf("cannot detach: %v", err)
+	}
+	w.Close()
+	if !awaitStartup(r, os.Stderr) {
+		fmt.Fprintf(os.Stderr, "not started: pid %d exited\n", proc.Pid)
+		os.Exit(1)
 	}
 
 	if logFile != "" {

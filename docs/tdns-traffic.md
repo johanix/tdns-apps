@@ -67,9 +67,9 @@ shape.
 | `--qname NAME` | Single domain name to query |
 | `--qname-file FILE` | File with base qnames, one per line |
 | `--qtype TYPE` | RR type to ask for (default: `A`); `random` draws a type per query from a weighted mix of A, AAAA, MX, TXT, NS, SOA, CNAME, SRV, PTR, DS and DNSKEY |
-| `--transport T` | `udp` (default), `tcp`, or `both` (alternating per query) |
-| `--random-prefix N` | Prepend a random 8-character label to the qname of N% of the queries (0-100, default: 0) |
-| `--server` | Fork to background (requires `--maxtime`) |
+| `--transport T` | `udp` (default), `tcp`, or `both` (alternating per query); anything else is an error |
+| `--random-prefix N` | Prepend a random 8-character label to the qname of N% of the queries (0-100, default: 0); a value outside 0-100 is an error |
+| `--server` | Detach to the background once started (requires `--maxtime`); see [Server Mode](#server-mode-and-control) |
 | `--maxtime DUR` | Maximum run time, counted from the start of the run (required with `--server`) |
 | `--logfile FILE` | Log to file instead of stderr |
 
@@ -97,7 +97,8 @@ Query errors are logged once a second per target, as a count and the
 last error. Answers are not otherwise checked or counted.
 
 A target that answers "no route to host" is dropped from the next
-second on.
+second on. When none is left, `run` idles until it is reconfigured,
+and `rampup` and `dga` stop.
 
 #### Reconfiguring a running server
 
@@ -107,7 +108,13 @@ cycle, targets, qnames, qtype, port, transport, random prefix and
 `-4`/`-6` all take the new invocation's values, defaults included,
 and the targets are resolved and probed again. `--maxtime` and
 `--logfile` are ignored on a reconfigure, and `run` says so; use
-`extend` to change the time limit.
+`extend` to change the time limit. `--server` needs no `--maxtime`
+on a reconfigure.
+
+The running server logs any value it cannot use (an unknown shape
+or transport, a port or prefix out of range, targets none of which
+resolve) and keeps the one it had. `run` checks its flags before it
+sends them, so this is for hand-written control commands.
 
 ### `stop`
 
@@ -117,7 +124,9 @@ Tells a running server to shut down gracefully.
 
 Adds time to a running server's time limit. The limit counts from
 when the server started: `--maxtime 1h` extended by 10m at minute 50
-ends at minute 70. The reply says how much time is left.
+ends at minute 70. The reply says how much time is left. If the run
+loop is too busy to take the extend within 3s (it is probing new
+targets, say), the reply says it was not extended, and it was not.
 
 ```
 tdns-traffic extend 45m
@@ -130,11 +139,13 @@ Checks whether a server instance is running.
 ### `rampup` (legacy)
 
 The original sawtooth command with explicit `--rampup`, `--sustain`,
-and `--rampdown` phase durations. Each second of a ramp changes the
-rate by `--max` divided by the ramp's length in seconds, but by at
-least 1 qps, so a ramp longer than `--max` seconds ends early. The
-ramp phases must be at least 1s. The rate means the same as for
-`run`. Still works, but `run` with `--shape` is preferred.
+and `--rampdown` phase durations. A ramp takes one step a second for
+its length, and each step changes the rate by `--max` divided by the
+ramp's length in seconds, but by at least 1 qps, so a ramp longer
+than `--max` seconds ends early. The ramp up ends at `--max` and the
+ramp down at 0. The ramp phases must be at least 1s. The rate means
+the same as for `run`. Still works, but `run` with `--shape` is
+preferred.
 
 ### `dga`
 
@@ -184,11 +195,21 @@ test.example.org
 ## Server Mode and Control
 
 When started with `--server`, the process starts a detached copy of
-itself and exits; the copy listens on a unix socket
-(`/tmp/tdns-traffic.sock`) for control commands. The copy logs to
-`--logfile`; without one its output goes to `/dev/null`, and `run`
-says so when it detaches. The `--maxtime` flag is mandatory to
-prevent forgotten runaway processes.
+itself; the copy listens on a unix socket (`/tmp/tdns-traffic.sock`)
+for control commands. The copy logs to `--logfile`; without one its
+output goes to `/dev/null`, and `run` says so when it detaches. The
+`--maxtime` flag is mandatory to prevent forgotten runaway processes.
+
+`run` waits until the copy is up, showing the copy's log until then,
+and then exits. A copy that cannot start (no target resolves, or the
+control socket is held by another run) says why in that log, and
+`run` exits non-zero.
+
+A run that cannot take the control socket does not start, in the
+foreground either: `stop` could not reach it. A lock on
+`/tmp/tdns-traffic.sock.lock`, held while a run is up, decides
+which of two runs started at once gets the socket; the file stays
+behind and can be ignored.
 
 The control socket enables:
 - **Reconfiguration**: running `tdns-traffic run` again sends the new
