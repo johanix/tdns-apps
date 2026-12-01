@@ -2,7 +2,6 @@ package traffic
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -205,22 +204,17 @@ func runTraffic(cmd *cobra.Command, args []string) {
 	extendCh := make(chan extendReq)
 	reconfigCh := make(chan ControlCommand, 1)
 
-	// Start the control socket listener. A run that finds it held
-	// does not start: stop could not reach it, and a second run was
-	// meant to reconfigure the first. A detached run without one
-	// could only be stopped with a signal, so it does not start
-	// either.
+	// Start the control socket listener. A run that cannot does not
+	// start, held socket or other error: stop, extend and status
+	// could not reach it, and a second run would start a second
+	// generator rather than reconfigure this one.
 	cs, err := newControlServer(stopCh, extendCh, reconfigCh)
-	switch {
-	case errors.Is(err, errSocketInUse) || (err != nil && serverMode):
+	if err != nil {
 		log.Fatalf("not starting: %v", err)
-	case err != nil:
-		log.Printf("running without a control socket: %v", err)
-	default:
-		go cs.serve()
-		defer cs.close()
-		log.Printf("Control socket: %s", SocketPath)
 	}
+	go cs.serve()
+	defer cs.close()
+	log.Printf("Control socket: %s", SocketPath)
 	started()
 
 	// OS signal handling.
@@ -364,23 +358,68 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 			g.opts.qtype = qt
 		}
 	}
-	if c.IPv4Only && c.IPv6Only {
-		log.Printf("reconfigure: both -4 and -6, keeping families")
-	} else {
-		ipv4Only, ipv6Only = c.IPv4Only, c.IPv6Only
-	}
-	if c.Port > 65535 || c.Port < 0 {
-		log.Printf("reconfigure: bad port %d, keeping %d",
-			c.Port, trafficPort)
-	} else {
-		trafficPort = c.Port // 0: each transport's own
-	}
 	if c.QPSCeiling != ceiling.limit() {
 		log.Printf("reconfigure: max-qps %s -> %s",
 			ceilingString(ceiling.limit()), ceilingString(c.QPSCeiling))
 	}
 	qpsCeiling = max(c.QPSCeiling, 0)
 	ceiling.set(qpsCeiling)
+	if len(c.Targets) > 0 {
+		applyTargets(g, c)
+	} else if c.Port != trafficPort || c.IPv4Only != ipv4Only ||
+		c.IPv6Only != ipv6Only ||
+		c.Transport != "" && c.Transport != trafficTransport {
+		log.Printf("reconfigure: port, -4/-6 and transports go " +
+			"with targets; keeping them")
+	}
+	return shapeFn
+}
+
+// endpointSettings are the settings that say which endpoints a
+// target becomes: --port, -4/-6 and how to connect.
+type endpointSettings struct {
+	port             int
+	v4, v6           bool
+	transport        string
+	conns            int
+	verify           bool
+	serverName, path string
+	strict           bool
+}
+
+func currentEndpointSettings() endpointSettings {
+	return endpointSettings{trafficPort, ipv4Only, ipv6Only,
+		trafficTransport, connsPerTarget, tlsVerify, serverName,
+		dohPath, ddrStrict}
+}
+
+func (e endpointSettings) restore() {
+	trafficPort, ipv4Only, ipv6Only = e.port, e.v4, e.v6
+	trafficTransport, connsPerTarget = e.transport, e.conns
+	tlsVerify, serverName, dohPath = e.verify, e.serverName, e.path
+	ddrStrict = e.strict
+}
+
+// applyTargets makes c's targets the new targets, built with c's
+// port, address families and connection settings (transports, conns,
+// TLS, DoH path, DDR strictness). Those say which endpoints the
+// targets become, so they are taken with the targets: if none of the
+// targets resolves, or discovery finds nothing usable, all are kept.
+// New targets get new connections, and the old ones are closed once
+// the queries in flight on them are done.
+func applyTargets(g *generator, c ControlCommand) {
+	old := currentEndpointSettings()
+	if c.Port > 65535 || c.Port < 0 {
+		log.Printf("reconfigure: bad port %d, keeping %d",
+			c.Port, trafficPort)
+	} else {
+		trafficPort = c.Port // 0: each transport's own
+	}
+	if c.IPv4Only && c.IPv6Only {
+		log.Printf("reconfigure: both -4 and -6, keeping families")
+	} else {
+		ipv4Only, ipv6Only = c.IPv4Only, c.IPv6Only
+	}
 	if c.Transport != "" {
 		if _, _, err := parseTransports(c.Transport); err != nil {
 			log.Printf("reconfigure: bad transport: %v; keeping %s",
@@ -396,21 +435,19 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 	if c.DoHPath != "" {
 		dohPath = c.DoHPath
 	}
-	// The connections are rebuilt whatever changed: the old ones are
-	// closed once the queries in flight on them are done.
-	if len(c.Targets) > 0 {
-		old := g.targets
-		if t := buildTargets(c.Targets, g.names, true, g.s.stats); len(t) == 0 {
-			log.Printf("reconfigure: no reachable targets; keeping %d",
-				len(g.targets))
-		} else {
-			g.targets = t
-			g.s.forget()
-			logEndpoints(t)
-			closeTargets(old, 3*time.Second+queryTimeout)
-		}
+	t := buildTargets(c.Targets, g.names, true, g.s.stats)
+	if len(t) == 0 {
+		old.restore()
+		log.Printf("reconfigure: no reachable targets; keeping %d, "+
+			"port %d, transport %s", len(g.targets), trafficPort,
+			trafficTransport)
+		return
 	}
-	return shapeFn
+	prev := g.targets
+	g.targets = t
+	g.s.forget()
+	logEndpoints(t)
+	closeTargets(prev, 3*time.Second+queryTimeout)
 }
 
 // resolveShape returns the ShapeFunc for the current shapeName/peakCount.

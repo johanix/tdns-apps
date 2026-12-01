@@ -453,11 +453,12 @@ func TestReconfigureCarriesQueryFlags(t *testing.T) {
 // unknown transport into udp: each is logged and the old one kept.
 func TestBadReconfigureKeepsOldValues(t *testing.T) {
 	saved := []any{shapeName, peakCount, trafficTransport, trafficPort,
-		randomPrefixPct, maxQPS}
+		randomPrefixPct, maxQPS, ipv4Only, ipv6Only}
 	defer func() {
 		shapeName, peakCount = saved[0].(string), saved[1].(int)
 		trafficTransport, trafficPort = saved[2].(string), saved[3].(int)
 		randomPrefixPct, maxQPS = saved[4].(int), saved[5].(int)
+		ipv4Only, ipv6Only = saved[6].(bool), saved[7].(bool)
 	}()
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
@@ -465,10 +466,14 @@ func TestBadReconfigureKeepsOldValues(t *testing.T) {
 
 	shapeName, peakCount, trafficTransport = "peaks", 2, "tcp"
 	trafficPort, randomPrefixPct = 5300, 10
-	g := &generator{s: newSender(1), opts: queryOpts{prefixPct: 10}}
+	ipv4Only, ipv6Only = false, false
+	old := testTargets("192.0.2.1:5300")
+	g := &generator{s: newSender(1), opts: queryOpts{prefixPct: 10},
+		targets: old}
+	// ::1 with -4 resolves to nothing, without a lookup or a probe.
 	fn := applyReconfig(g, ControlCommand{Action: "run", Shape: "nosuch",
 		MaxQPS: 50, Transport: "quic", Port: 70000,
-		RandomPrefixPct: 150})
+		RandomPrefixPct: 150, Targets: []string{"::1"}, IPv4Only: true})
 	if shapeName != "peaks" || peakCount != 2 {
 		t.Errorf("shape %s/%d, want peaks/2", shapeName, peakCount)
 	}
@@ -481,6 +486,14 @@ func TestBadReconfigureKeepsOldValues(t *testing.T) {
 	if trafficPort != 5300 {
 		t.Errorf("port %d, want 5300 kept", trafficPort)
 	}
+	if len(g.targets) != 1 || g.targets[0] != old[0] {
+		t.Errorf("targets %v, want %v kept", targetKeys(g.targets),
+			targetKeys(old))
+	}
+	if ipv4Only || ipv6Only {
+		t.Errorf("-4 %v -6 %v: families taken without the targets",
+			ipv4Only, ipv6Only)
+	}
 	if randomPrefixPct != 10 || g.opts.prefixPct != 10 {
 		t.Errorf("prefix %d/%d, want 10 kept", randomPrefixPct,
 			g.opts.prefixPct)
@@ -488,10 +501,23 @@ func TestBadReconfigureKeepsOldValues(t *testing.T) {
 	if maxQPS != 50 {
 		t.Errorf("max %d, want the valid 50 taken", maxQPS)
 	}
-	for _, want := range []string{"nosuch", "quic", "70000", "150"} {
+	for _, want := range []string{"nosuch", "quic", "70000", "150",
+		"no reachable targets"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("log does not mention %s:\n%s", want, buf.String())
 		}
+	}
+
+	// A good port and transport go back too when the targets do not
+	// resolve: the old endpoints are on the old ones.
+	applyReconfig(g, ControlCommand{Action: "run", Shape: "peaks",
+		Peaks: 2, MaxQPS: 50, Port: 5399, Targets: []string{"::1"},
+		IPv4Only: true, Transport: "doq"})
+	if trafficPort != 5300 || ipv4Only || trafficTransport != "tcp" ||
+		len(g.targets) != 1 || g.targets[0] != old[0] {
+		t.Errorf("port %d -4 %v transport %s targets %v; want 5300, "+
+			"false, tcp, %v", trafficPort, ipv4Only, trafficTransport,
+			targetKeys(g.targets), targetKeys(old))
 	}
 
 	// A good one is taken, transport in lower case, and the
