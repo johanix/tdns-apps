@@ -182,6 +182,9 @@ func runBattery(cmd *cobra.Command, args []string) {
 	if batteryRate < 1 {
 		log.Fatalf("bad --rate %d: want 1 or more", batteryRate)
 	}
+	if batteryCount < 0 {
+		log.Fatalf("bad --count %d", batteryCount)
+	}
 	names := withLabels(fqdns(zones))
 
 	discoverOut = os.Stdout
@@ -192,7 +195,7 @@ func runBattery(cmd *cobra.Command, args []string) {
 	}
 
 	count := batteryCount
-	if !cmd.Flags().Changed("count") {
+	if count == 0 {
 		count = 1000
 		if labelsFile != "" {
 			count = len(names) * len(ts)
