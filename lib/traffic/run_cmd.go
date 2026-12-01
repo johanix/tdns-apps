@@ -151,28 +151,32 @@ func runTraffic(cmd *cobra.Command, args []string) {
 		daemonize(logOut)
 	}
 
-	targets := resolveTargets(targetList, names)
+	qtype, _ := parseQType(trafficQType) // checked above
+	s := newSender(inFlightCap())
+	targets := buildTargets(targetList, names, true, s.stats)
 	if len(targets) == 0 {
 		log.Fatal("No reachable targets")
 	}
-
-	qtype, _ := parseQType(trafficQType) // checked above
-	s := newSender(inFlightCap())
-	defer s.stop()
 	g := &generator{
-		s:         s,
-		targets:   targets,
-		names:     names,
-		clients:   makeClients(trafficTransport),
-		qtype:     qtype,
-		prefixPct: randomPrefixPct,
+		s:       s,
+		targets: targets,
+		names:   names,
+		opts:    queryOpts{qtype: qtype, prefixPct: randomPrefixPct},
 	}
+	// On the way out: stop sending, let the last answers come in,
+	// and log the counts.
+	defer func() {
+		s.stop()
+		s.wait(queryTimeout + 100*time.Millisecond)
+		s.stats.report(log.Writer(), "run", s.notSent.Load())
+	}()
 
 	log.Printf("starting: shape=%s max=%d qps per target cycle=%v",
 		shapeName, maxQPS, cycleDuration)
-	log.Printf("targets=%d qnames=%d qtype=%s port=%d transport=%s prefix=%d%%",
-		len(targets), len(names), trafficQType, trafficPort,
-		trafficTransport, randomPrefixPct)
+	log.Printf("targets=%d qnames=%d qtype=%s transport=%s prefix=%d%%",
+		len(targets), len(names), trafficQType, trafficTransport,
+		randomPrefixPct)
+	logEndpoints(targets)
 	log.Printf("in-flight cap %d queries, query timeout %v, max-qps %s",
 		cap(s.sem), queryTimeout, ceilingString(qpsCeiling))
 	if maxTime > 0 {
@@ -288,6 +292,10 @@ func reconfigCommand(names []string) ControlCommand {
 		IPv6Only:        ipv6Only,
 		Port:            trafficPort,
 		QPSCeiling:      qpsCeiling,
+		Conns:           connsPerTarget,
+		TLSVerify:       tlsVerify,
+		ServerName:      serverName,
+		DoHPath:         dohPath,
 	}
 }
 
@@ -297,8 +305,9 @@ func reconfigCommand(names []string) ControlCommand {
 // whatever is still invalid here is logged and the old value kept,
 // since a bad reconfigure should not kill the server.
 func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
-	log.Printf("reconfiguring: shape=%s max=%d cycle=%v qtype=%s port=%d",
-		c.Shape, c.MaxQPS, time.Duration(c.Cycle), c.QType, c.Port)
+	log.Printf("reconfiguring: shape=%s max=%d cycle=%v qtype=%s "+
+		"transport=%s port=%d", c.Shape, c.MaxQPS, time.Duration(c.Cycle),
+		c.QType, c.Transport, c.Port)
 	shapeName = c.Shape
 	peakCount = c.Peaks
 	maxQPS = c.MaxQPS
@@ -306,7 +315,7 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 		cycleDuration = time.Duration(c.Cycle)
 	}
 	randomPrefixPct = c.RandomPrefixPct
-	g.prefixPct = c.RandomPrefixPct
+	g.opts.prefixPct = c.RandomPrefixPct
 	if len(c.Names) > 0 {
 		g.names = c.Names
 	}
@@ -316,7 +325,7 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 				c.QType, trafficQType)
 		} else {
 			trafficQType = c.QType
-			g.qtype = qt
+			g.opts.qtype = qt
 		}
 	}
 	if c.IPv4Only && c.IPv6Only {
@@ -324,8 +333,8 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 	} else {
 		ipv4Only, ipv6Only = c.IPv4Only, c.IPv6Only
 	}
-	if c.Port > 0 && c.Port <= 65535 {
-		trafficPort = c.Port
+	if c.Port >= 0 && c.Port <= 65535 {
+		trafficPort = c.Port // 0: each transport's own
 	}
 	if c.QPSCeiling != ceiling.limit() {
 		log.Printf("reconfigure: max-qps %s -> %s",
@@ -334,12 +343,28 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 	qpsCeiling = max(c.QPSCeiling, 0)
 	ceiling.set(qpsCeiling)
 	if c.Transport != "" {
-		trafficTransport = c.Transport
-		g.clients = makeClients(trafficTransport)
+		if _, _, err := parseTransports(c.Transport); err != nil {
+			log.Printf("reconfigure: bad transport %q, keeping %s",
+				c.Transport, trafficTransport)
+		} else {
+			trafficTransport = c.Transport
+		}
 	}
+	if c.Conns >= 1 && c.Conns <= 64 {
+		connsPerTarget = c.Conns
+	}
+	tlsVerify, serverName = c.TLSVerify, c.ServerName
+	if c.DoHPath != "" {
+		dohPath = c.DoHPath
+	}
+	// The connections are rebuilt whatever changed: the old ones are
+	// closed once the queries in flight on them are done.
 	if len(c.Targets) > 0 {
-		g.targets = resolveTargets(c.Targets, g.names)
+		old := g.targets
+		g.targets = buildTargets(c.Targets, g.names, true, g.s.stats)
 		g.s.forget()
+		logEndpoints(g.targets)
+		closeTargets(old, 3*time.Second+queryTimeout)
 	}
 	return resolveShape()
 }

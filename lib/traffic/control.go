@@ -30,11 +30,17 @@ type ControlCommand struct {
 	Names           []string `json:"names,omitempty"`
 	RandomPrefixPct int      `json:"random_prefix_pct,omitempty"`
 
-	// For "run": query transport (udp, tcp, both).
-	Transport string `json:"transport,omitempty"`
+	// For "run": the --transport list, and how to connect. An empty
+	// Transport, DoHPath or zero Conns keeps the server's own.
+	Transport  string `json:"transport,omitempty"`
+	Conns      int    `json:"conns,omitempty"`
+	TLSVerify  bool   `json:"tls_verify,omitempty"`
+	ServerName string `json:"server_name,omitempty"`
+	DoHPath    string `json:"doh_path,omitempty"`
 
-	// For "run": what to ask and where. An empty QType or a zero Port
-	// keeps the server's own; the address families are always taken.
+	// For "run": what to ask and where. An empty QType keeps the
+	// server's own; the address families and the port are always
+	// taken, a zero Port meaning each transport's default.
 	QType    string `json:"qtype,omitempty"`
 	IPv4Only bool   `json:"ipv4_only,omitempty"`
 	IPv6Only bool   `json:"ipv6_only,omitempty"`

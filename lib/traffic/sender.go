@@ -40,29 +40,32 @@ func inFlightCap() int {
 	return n
 }
 
+// queryOpts says what each query asks.
+type queryOpts struct {
+	qtype       uint16 // 0 means --qtype random: draw one per query
+	prefixPct   int    // share of queries that get a random label
+	randomLabel bool   // every query gets one (--random-label)
+}
+
 // plan is one second's worth of queries.
 type plan struct {
-	targets   []string // "addr:port"; never modified once in a plan
-	names     []string // fully qualified
-	qps       int      // queries per target in this second
-	rot       int      // index into names of the second's first query
-	clients   []*dns.Client
-	qtype     uint16 // 0 means --qtype random: draw one per query
-	prefixPct int    // share of queries that get a random label
+	targets []*target // never modified once in a plan
+	names   []string  // fully qualified
+	qps     int       // queries per target in this second
+	rot     int       // index into names of the second's first query
+	queryOpts
 }
 
 // generator holds what the loop that drives a run owns: the current
 // targets, names and query settings, and where the name rotation is.
 // Only that loop touches it; pacers get a copy in a plan.
 type generator struct {
-	s         *sender
-	targets   []string
-	names     []string
-	clients   []*dns.Client
-	qtype     uint16
-	prefixPct int
-	rot       int
-	caps      capLog
+	s       *sender
+	targets []*target
+	names   []string
+	opts    queryOpts
+	rot     int
+	caps    capLog
 }
 
 // second starts one second of queries at qps per target, after
@@ -76,15 +79,13 @@ func (g *generator) second(qps int) {
 	g.caps.note(qps, allowed, len(g.targets), limit)
 	qps = allowed
 	log.Printf("Sending %d qps to each of %d targets: %v",
-		qps, len(g.targets), g.targets)
+		qps, len(g.targets), targetKeys(g.targets))
 	p := plan{
 		targets:   g.targets,
 		names:     g.names,
 		qps:       qps,
 		rot:       g.rot,
-		clients:   g.clients,
-		qtype:     g.qtype,
-		prefixPct: g.prefixPct,
+		queryOpts: g.opts,
 	}
 	go g.s.pace(time.Now(), p)
 	if len(g.names) > 0 {
@@ -96,17 +97,21 @@ func (g *generator) second(qps int) {
 // most cap(sem) of them in flight, and remembers the errors they come
 // back with until the driving loop collects them.
 type sender struct {
-	sem  chan struct{}
-	done chan struct{}
-	stop func()
-	seq  atomic.Uint64 // rotates through a plan's clients
+	sem   chan struct{}
+	done  chan struct{}
+	stop  func()
+	stats *statsTable
 
 	// exchange does one query; tests replace it.
-	exchange func(c *dns.Client, m *dns.Msg, addr string) error
+	exchange func(ep *endpoint, m *dns.Msg) (*dns.Msg, error)
+
+	// Queries never handed to a transport: in-flight cap, ceiling.
+	notSent atomic.Int64
 
 	mu          sync.Mutex
-	errs        map[string]*errCount
-	unreachable map[string]bool
+	errs        map[string]*errCount // by endpoint
+	skips       map[string]int       // no stream free, by endpoint
+	unreachable map[string]bool      // by target
 }
 
 type errCount struct {
@@ -118,18 +123,15 @@ func newSender(maxInFlight int) *sender {
 	s := &sender{
 		sem:         make(chan struct{}, maxInFlight),
 		done:        make(chan struct{}),
-		exchange:    exchange,
+		stats:       newStatsTable(),
+		exchange:    (*endpoint).exchange,
 		errs:        map[string]*errCount{},
+		skips:       map[string]int{},
 		unreachable: map[string]bool{},
 	}
 	var once sync.Once
 	s.stop = func() { once.Do(func() { close(s.done) }) }
 	return s
-}
-
-func exchange(c *dns.Client, m *dns.Msg, addr string) error {
-	_, _, err := c.Exchange(m, addr)
-	return err
 }
 
 // slotOffset is when, into its second, the i-th of n slots is due.
@@ -149,8 +151,7 @@ func slotOffset(i, n int) time.Duration {
 // second after its own second ended gives up on the rest of it, rather
 // than pile up behind the ones that follow.
 func (s *sender) pace(start time.Time, p plan) (sent, skipped int) {
-	if p.qps <= 0 || len(p.targets) == 0 || len(p.names) == 0 ||
-		len(p.clients) == 0 {
+	if p.qps <= 0 || len(p.targets) == 0 || len(p.names) == 0 {
 		return 0, 0
 	}
 	total := p.qps * len(p.targets)
@@ -180,7 +181,7 @@ func (s *sender) pace(start time.Time, p plan) (sent, skipped int) {
 		}
 		name := p.names[(p.rot+i)%len(p.names)]
 		for _, target := range p.targets {
-			switch s.send(p, target, name) {
+			switch s.send(p.queryOpts, target, name) {
 			case nil:
 				sent++
 			case errCeiling:
@@ -214,47 +215,68 @@ var (
 //
 // Every query of a run leaves through here, which is what makes the
 // ceiling a guarantee.
-func (s *sender) send(p plan, target, name string) error {
+func (s *sender) send(o queryOpts, t *target, name string) error {
 	if !ceiling.take(s.done) {
+		s.notSent.Add(1)
 		return errCeiling
 	}
 	select {
 	case s.sem <- struct{}{}:
 	default:
+		s.notSent.Add(1)
 		return errInFlightCap
 	}
-	qt := p.qtype
+	qt := o.qtype
 	if qt == 0 {
 		qt = pickQType()
 	}
-	if p.prefixPct > 0 && rand.Intn(100) < p.prefixPct {
+	if o.randomLabel || (o.prefixPct > 0 && rand.Intn(100) < o.prefixPct) {
 		name = randomLabel(8) + "." + name
 	}
-	c := p.clients[s.seq.Add(1)%uint64(len(p.clients))]
+	ep := t.pick()
 	go func() {
 		defer func() { <-s.sem }()
 		m := new(dns.Msg)
 		m.SetQuestion(name, qt)
-		if err := s.exchange(c, m, target); err != nil {
-			s.noteError(target, err)
+		r, err := s.exchange(ep, m)
+		ep.st.record(r, err)
+		switch {
+		case errors.Is(err, errNoStream):
+			s.noteSkip(ep)
+		case err != nil:
+			s.noteError(ep, err)
 		}
 	}()
 	return nil
 }
 
-func (s *sender) noteError(target string, err error) {
+// wait waits until no query is in flight, or until d has passed.
+func (s *sender) wait(d time.Duration) {
+	deadline := time.Now().Add(d)
+	for len(s.sem) > 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (s *sender) noteError(ep *endpoint, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e := s.errs[target]
+	e := s.errs[ep.label()]
 	if e == nil {
 		e = &errCount{}
-		s.errs[target] = e
+		s.errs[ep.label()] = e
 	}
 	e.n++
 	e.last = err
 	if strings.Contains(err.Error(), "no route to host") {
-		s.unreachable[target] = true
+		s.unreachable[ep.host] = true
 	}
+}
+
+func (s *sender) noteSkip(ep *endpoint) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.skips[ep.label()]++
 }
 
 // collect logs the query errors seen since it was last called, one
@@ -263,11 +285,21 @@ func (s *sender) noteError(target string, err error) {
 // second, so a target is dropped from the next second on and never
 // while a pacer is using the list. It returns a new slice when it
 // drops anything, and never changes the one it was given.
-func (s *sender) collect(targets []string) []string {
+func (s *sender) collect(targets []*target) []*target {
 	s.mu.Lock()
-	errs, unreachable := s.errs, s.unreachable
-	s.errs, s.unreachable = map[string]*errCount{}, map[string]bool{}
+	errs, skips, unreachable := s.errs, s.skips, s.unreachable
+	s.errs, s.skips = map[string]*errCount{}, map[string]int{}
+	s.unreachable = map[string]bool{}
 	s.mu.Unlock()
+
+	labels := make([]string, 0, len(skips))
+	for l := range skips {
+		labels = append(labels, l)
+	}
+	sort.Strings(labels)
+	for _, l := range labels {
+		log.Printf("no stream free: %s: %d queries not sent", l, skips[l])
+	}
 
 	addrs := make([]string, 0, len(errs))
 	for addr := range errs {
@@ -282,10 +314,10 @@ func (s *sender) collect(targets []string) []string {
 	if len(unreachable) == 0 {
 		return targets
 	}
-	kept := make([]string, 0, len(targets))
+	kept := make([]*target, 0, len(targets))
 	for _, t := range targets {
-		if unreachable[t] {
-			log.Printf("no route to host: dropping target %s", t)
+		if unreachable[t.key] {
+			log.Printf("no route to host: dropping target %s", t.key)
 			continue
 		}
 		kept = append(kept, t)
@@ -296,7 +328,7 @@ func (s *sender) collect(targets []string) []string {
 	if len(kept) == 0 {
 		log.Printf("no targets left: idle until reconfigured")
 	} else {
-		log.Printf("targets now: %v", kept)
+		log.Printf("targets now: %v", targetKeys(kept))
 	}
 	return kept
 }
@@ -306,5 +338,6 @@ func (s *sender) collect(targets []string) []string {
 func (s *sender) forget() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.errs, s.unreachable = map[string]*errCount{}, map[string]bool{}
+	s.errs, s.skips = map[string]*errCount{}, map[string]int{}
+	s.unreachable = map[string]bool{}
 }

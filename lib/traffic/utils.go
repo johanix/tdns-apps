@@ -6,7 +6,6 @@ import (
 	"log"
 	"math/rand"
 	"net"
-	"strconv"
 	"strings"
 	"time"
 
@@ -90,30 +89,20 @@ func checkQueryFlags() {
 	if _, err := parseQType(trafficQType); err != nil {
 		log.Fatalf("bad --qtype: %v", err)
 	}
-	if trafficPort < 1 || trafficPort > 65535 {
-		log.Fatalf("bad --port %d: want 1-65535", trafficPort)
+	if trafficPort < 0 || trafficPort > 65535 {
+		log.Fatalf("bad --port %d: want 1-65535, or 0 for the "+
+			"transport's own", trafficPort)
+	}
+	if _, _, err := parseTransports(trafficTransport); err != nil {
+		log.Fatalf("bad --transport: %v", err)
+	}
+	if connsPerTarget < 1 || connsPerTarget > 64 {
+		log.Fatalf("bad --conns %d: want 1-64", connsPerTarget)
 	}
 	if qpsCeiling < 0 {
 		log.Fatalf("bad --max-qps %d: want 0 (none) or more", qpsCeiling)
 	}
 	ceiling.set(qpsCeiling)
-}
-
-// makeClients returns one or two dns.Clients based on the --transport
-// flag. For "udp" or "tcp" it returns a single client; for "both" it
-// returns two (one UDP, one TCP). Callers round-robin across the slice.
-func makeClients(transport string) []*dns.Client {
-	switch strings.ToLower(transport) {
-	case "tcp":
-		return []*dns.Client{{Net: "tcp", Timeout: queryTimeout}}
-	case "both":
-		return []*dns.Client{
-			{Net: "udp", Timeout: queryTimeout},
-			{Net: "tcp", Timeout: queryTimeout},
-		}
-	default:
-		return []*dns.Client{{Net: "udp", Timeout: queryTimeout}}
-	}
 }
 
 func getNames() []string {
@@ -126,72 +115,6 @@ func getNames() []string {
 		names = append(names, dns.Fqdn(n))
 	}
 	return names
-}
-
-// resolveTargets expands each target (IP or hostname) into one or more
-// "ip:port" addresses, port being --port. Each address is probed once
-// with a query matching what the generator will actually send (same
-// qname, same qtype, same port). The probe is informational only —
-// addresses are kept in the returned list regardless of the probe
-// outcome, so transient failures or firewall quirks at startup do not
-// silently remove an entire address family.
-func resolveTargets(targets, names []string) []string {
-	if ipv4Only && ipv6Only {
-		log.Fatal("Cannot specify both -4 and -6")
-	}
-
-	// Pick a representative qname/qtype for the probe. These match what
-	// the sender will use for real traffic, so a working probe implies
-	// the actual workload will be accepted too.
-	probeName := "."
-	if len(names) > 0 {
-		probeName = dns.Fqdn(names[0])
-	}
-	probeType, err := parseQType(trafficQType)
-	if err != nil {
-		log.Fatalf("Invalid --qtype: %v", err)
-	}
-	if probeType == 0 {
-		// --qtype=random: just pick A for the probe.
-		probeType = dns.TypeA
-	}
-
-	var resolved []string
-	client := &dns.Client{Timeout: queryTimeout}
-	port := strconv.Itoa(trafficPort)
-	for _, target := range targets {
-		ips, err := lookupIP(target)
-		if err != nil {
-			log.Printf("Error resolving target %s: %v", target, err)
-			continue
-		}
-		log.Printf("Target %s resolved to %d address(es): %v", target, len(ips), ips)
-		for _, ip := range ips {
-			isV4 := ip.To4() != nil
-			if ipv4Only && !isV4 {
-				log.Printf("Skipping %s (--ipv4 set)", ip)
-				continue
-			}
-			if ipv6Only && isV4 {
-				log.Printf("Skipping %s (--ipv6 set)", ip)
-				continue
-			}
-			address := net.JoinHostPort(ip.String(), port)
-			m := new(dns.Msg)
-			m.SetQuestion(probeName, probeType)
-			ceiling.wait()
-			_, _, err := client.Exchange(m, address)
-			if err != nil {
-				log.Printf("Warning: probe %s %s to %s failed: %v — keeping target anyway",
-					probeName, dns.TypeToString[probeType], address, err)
-			} else {
-				log.Printf("Probe %s %s to %s succeeded",
-					probeName, dns.TypeToString[probeType], address)
-			}
-			resolved = append(resolved, address)
-		}
-	}
-	return resolved
 }
 
 // lookupIP resolves name, taking two --max-qps slots (A and AAAA) if
@@ -279,19 +202,18 @@ func CurrentDGA(dgaalg, seed, basename string) string {
 
 // sendDGAQueries sends one query for name to each target, without
 // waiting for the answers.
-func sendDGAQueries(s *sender, targets []string, name string,
-	qtype uint16, clients []*dns.Client) {
+func sendDGAQueries(s *sender, targets []*target, name string,
+	qtype uint16) {
 	qt := dns.TypeToString[qtype]
 	if qtype == 0 {
 		qt = "random"
 	}
 	log.Printf("dga: %s %s to %d targets", name, qt, len(targets))
 	s.pace(time.Now(), plan{
-		targets: targets,
-		names:   []string{name},
-		qps:     1,
-		clients: clients,
-		qtype:   qtype,
+		targets:   targets,
+		names:     []string{name},
+		qps:       1,
+		queryOpts: queryOpts{qtype: qtype},
 	})
 }
 

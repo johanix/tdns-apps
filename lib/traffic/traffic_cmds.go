@@ -39,13 +39,14 @@ var RampUpCmd = &cobra.Command{
 			log.Fatal("No qnames specified (use --qname or config)")
 		}
 		qtype, _ := parseQType(trafficQType) // checked above
+		s := newSender(inFlightCap())
 		g := &generator{
-			s:       newSender(inFlightCap()),
-			targets: resolveTargets(targetList, names),
+			s:       s,
+			targets: buildTargets(targetList, names, true, s.stats),
 			names:   names,
-			clients: makeClients(trafficTransport),
-			qtype:   qtype,
+			opts:    queryOpts{qtype: qtype},
 		}
+		logEndpoints(g.targets)
 
 		zeroQPSDuration := cycleDuration - totalPhaseDuration
 		log.Printf("Zero QPS period between cycles: %v", zeroQPSDuration)
@@ -84,10 +85,10 @@ var DGACmd = &cobra.Command{
 			log.Fatalf("md5+time: --seed must be at least 16 characters")
 		}
 
-		targets := resolveTargets(targetList, nil)
-		clients := makeClients(trafficTransport)
 		qtype, _ := parseQType(trafficQType) // checked above
 		s := newSender(inFlightCap())
+		targets := buildTargets(targetList, nil, true, s.stats)
+		logEndpoints(targets)
 
 		changeDGA := time.NewTicker(5 * time.Second)
 		defer changeDGA.Stop()
@@ -102,7 +103,7 @@ var DGACmd = &cobra.Command{
 				name = CurrentDGA(dgaalg, seed, basename)
 			case <-ticker.C:
 				targets = s.collect(targets)
-				sendDGAQueries(s, targets, name, qtype, clients)
+				sendDGAQueries(s, targets, name, qtype)
 			}
 		}
 	},
@@ -137,8 +138,12 @@ func RegisterFlags(fs *pflag.FlagSet) {
 	fs.DurationVarP(&cycleDuration, "cycle", "", 120*time.Second, "Total duration of a cycle")
 	fs.BoolVarP(&ipv4Only, "ipv4", "4", false, "Only send queries over IPv4 (like dig -4)")
 	fs.BoolVarP(&ipv6Only, "ipv6", "6", false, "Only send queries over IPv6 (like dig -6)")
-	fs.StringVar(&trafficTransport, "transport", "udp", "Query transport: udp (default), tcp, or both")
-	fs.IntVar(&trafficPort, "port", 53, "Port to send queries to on every target")
+	fs.StringVar(&trafficTransport, "transport", "udp", "Transports, a comma-separated list of name[:port]: udp, tcp,\ndot, doq, doh; both is udp,tcp. Queries to a target go\nround-robin over them, e.g. doq:8853,dot,udp")
+	fs.IntVar(&trafficPort, "port", 0, "Port for every transport without its own :port\n(default: 53 udp/tcp, 853 dot/doq, 443 doh)")
+	fs.IntVar(&connsPerTarget, "conns", 1, "Connections per target per transport (tcp, dot, doq, doh)")
+	fs.BoolVar(&tlsVerify, "tls-verify", false, "Verify TLS certificates (default: not, for load by IP)")
+	fs.StringVar(&serverName, "server-name", "", "TLS server name (SNI, and the name verified) for targets\ngiven as addresses")
+	fs.StringVar(&dohPath, "doh-path", "/dns-query", "DoH path (POST application/dns-message)")
 
 	DGACmd.Flags().StringVarP(&seed, "seed", "S", "", "Seed for md5+time (at least 16 characters)")
 	DGACmd.Flags().StringVarP(&dgaalg, "alg", "A", "", "DGA algorithm (md5+time or linear)")
