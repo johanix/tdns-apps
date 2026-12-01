@@ -46,7 +46,7 @@ func TestRegisterFlagsCoversEveryCommandsNeeds(t *testing.T) {
 
 	for _, name := range []string{
 		"max", "qname", "qtype", "targets", "rampup", "sustain",
-		"rampdown", "cycle", "ipv4", "ipv6", "transport",
+		"rampdown", "cycle", "ipv4", "ipv6", "transport", "port",
 	} {
 		if fs.Lookup(name) == nil {
 			t.Errorf("shared flag --%s was not registered", name)

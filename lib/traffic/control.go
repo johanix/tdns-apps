@@ -30,6 +30,13 @@ type ControlCommand struct {
 	// For "run": query transport (udp, tcp, both).
 	Transport string `json:"transport,omitempty"`
 
+	// For "run": what to ask and where. An empty QType or a zero Port
+	// keeps the server's own; the address families are always taken.
+	QType    string `json:"qtype,omitempty"`
+	IPv4Only bool   `json:"ipv4_only,omitempty"`
+	IPv6Only bool   `json:"ipv6_only,omitempty"`
+	Port     int    `json:"port,omitempty"`
+
 	// For "extend": additional time.
 	ExtendBy Duration `json:"extend_by,omitempty"`
 }
@@ -93,17 +100,24 @@ func SendCommand(cmd ControlCommand) (*ControlResponse, error) {
 	return &resp, nil
 }
 
+// extendReq asks the run loop for more time. The loop answers on
+// reply, since only it knows the limit and how much of it is left.
+type extendReq struct {
+	by    time.Duration
+	reply chan ControlResponse
+}
+
 // controlServer is the server-side state that handles incoming commands.
 type controlServer struct {
 	listener net.Listener
 
 	// Channels for communicating with the run loop.
 	stopCh     chan struct{}
-	extendCh   chan time.Duration
+	extendCh   chan extendReq
 	reconfigCh chan ControlCommand
 }
 
-func newControlServer(stopCh chan struct{}, extendCh chan time.Duration, reconfigCh chan ControlCommand) (*controlServer, error) {
+func newControlServer(stopCh chan struct{}, extendCh chan extendReq, reconfigCh chan ControlCommand) (*controlServer, error) {
 	// Clean up stale socket.
 	os.Remove(SocketPath)
 
@@ -161,9 +175,21 @@ func (cs *controlServer) handleConn(conn net.Conn) {
 		d := time.Duration(cmd.ExtendBy)
 		if d <= 0 {
 			resp = ControlResponse{OK: false, Message: "extend_by must be positive"}
-		} else {
-			cs.extendCh <- d
-			resp = ControlResponse{OK: true, Message: fmt.Sprintf("Extended by %v.", d)}
+			break
+		}
+		req := extendReq{by: d, reply: make(chan ControlResponse, 1)}
+		timeout := time.After(3 * time.Second)
+		select {
+		case cs.extendCh <- req:
+			select {
+			case resp = <-req.reply:
+			case <-timeout:
+				resp = ControlResponse{OK: false,
+					Message: "extend: no answer from the run loop"}
+			}
+		case <-timeout:
+			resp = ControlResponse{OK: false,
+				Message: "extend: run loop not listening"}
 		}
 
 	case "run":

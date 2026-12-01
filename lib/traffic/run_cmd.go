@@ -2,12 +2,11 @@ package traffic
 
 import (
 	"bufio"
-	crand "crypto/rand"
 	"fmt"
 	"log"
-	"math/big"
 	"math/rand"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -56,8 +55,9 @@ var StopCmd = &cobra.Command{
 var ExtendCmd = &cobra.Command{
 	Use:   "extend <duration>",
 	Short: "Extend the running server's remaining time",
-	Long:  `Add time to the running server, e.g. "traffic-cli traffic extend 45m"`,
-	Args:  cobra.ExactArgs(1),
+	Long: `Add time to the running server, e.g. "tdns-traffic extend 45m".
+The time limit counts from when the server started.`,
+	Args: cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		d, err := time.ParseDuration(args[0])
 		if err != nil {
@@ -94,6 +94,10 @@ func runTraffic(cmd *cobra.Command, args []string) {
 	if len(targetList) == 0 {
 		log.Fatal("No targets specified")
 	}
+	checkQueryFlags()
+	if cycleDuration <= 0 {
+		log.Fatal("--cycle must be positive")
+	}
 
 	// Enforce --maxtime for server mode.
 	if serverMode && maxTime <= 0 {
@@ -112,17 +116,13 @@ func runTraffic(cmd *cobra.Command, args []string) {
 	// If a server is already running, send new config to it.
 	if ServerRunning() {
 		fmt.Println("Server already running — sending new configuration.")
-		resp, err := SendCommand(ControlCommand{
-			Action:          "run",
-			Shape:           shapeName,
-			Peaks:           peakCount,
-			MaxQPS:          maxQPS,
-			Cycle:           Duration(cycleDuration),
-			Targets:         targetList,
-			Names:           names,
-			RandomPrefixPct: randomPrefixPct,
-			Transport:       trafficTransport,
-		})
+		if cmd.Flags().Changed("maxtime") {
+			fmt.Println("--maxtime ignored: server already running; use extend")
+		}
+		if cmd.Flags().Changed("logfile") {
+			fmt.Println("--logfile ignored: server already running")
+		}
+		resp, err := SendCommand(reconfigCommand(names))
 		if err != nil {
 			log.Fatalf("Failed to reconfigure server: %v", err)
 		}
@@ -130,18 +130,24 @@ func runTraffic(cmd *cobra.Command, args []string) {
 		return
 	}
 
+	// The child that daemonize starts runs with the same arguments,
+	// --server included; this is how it knows not to fork again.
+	child := isDetachedChild()
+
 	// Set up logging to file if requested.
+	var logOut *os.File
 	if logFile != "" {
 		f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 		if err != nil {
 			log.Fatalf("Cannot open log file %s: %v", logFile, err)
 		}
 		log.SetOutput(f)
+		logOut = f
 	}
 
 	// Server mode: fork to background.
-	if serverMode {
-		daemonize()
+	if serverMode && !child {
+		daemonize(logOut)
 	}
 
 	targets := resolveTargets(targetList, names)
@@ -149,17 +155,32 @@ func runTraffic(cmd *cobra.Command, args []string) {
 		log.Fatal("No reachable targets")
 	}
 
-	clients := makeClients(trafficTransport)
+	qtype, _ := parseQType(trafficQType) // checked above
+	s := newSender(inFlightCap())
+	defer s.stop()
+	g := &generator{
+		s:         s,
+		targets:   targets,
+		names:     names,
+		clients:   makeClients(trafficTransport),
+		qtype:     qtype,
+		prefixPct: randomPrefixPct,
+	}
 
-	log.Printf("Starting traffic: shape=%s maxQPS=%d cycle=%v targets=%d qnames=%d randomPrefix=%d%% transport=%s",
-		shapeName, maxQPS, cycleDuration, len(targets), len(names), randomPrefixPct, trafficTransport)
+	log.Printf("starting: shape=%s max=%d qps per target cycle=%v",
+		shapeName, maxQPS, cycleDuration)
+	log.Printf("targets=%d qnames=%d qtype=%s port=%d transport=%s prefix=%d%%",
+		len(targets), len(names), trafficQType, trafficPort,
+		trafficTransport, randomPrefixPct)
+	log.Printf("in-flight cap %d queries, query timeout %v",
+		cap(s.sem), queryTimeout)
 	if maxTime > 0 {
 		log.Printf("Maximum run time: %v", maxTime)
 	}
 
 	// Control channels.
 	stopCh := make(chan struct{})
-	extendCh := make(chan time.Duration, 1)
+	extendCh := make(chan extendReq, 1)
 	reconfigCh := make(chan ControlCommand, 1)
 
 	// Start the control socket listener.
@@ -176,7 +197,11 @@ func runTraffic(cmd *cobra.Command, args []string) {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
-	// Max time deadline.
+	// The time limit counts from here. Cycles restart, and a
+	// reconfigure restarts the cycle, so neither may move it.
+	runStart := time.Now()
+	cycleStart := runStart
+
 	var deadline <-chan time.Time
 	if maxTime > 0 {
 		deadline = time.After(maxTime)
@@ -184,8 +209,6 @@ func runTraffic(cmd *cobra.Command, args []string) {
 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-
-	cycleStart := time.Now()
 
 	for {
 		select {
@@ -201,27 +224,22 @@ func runTraffic(cmd *cobra.Command, args []string) {
 			log.Printf("Maximum run time (%v) reached, shutting down.", maxTime)
 			return
 
-		case d := <-extendCh:
-			maxTime += d
-			deadline = time.After(maxTime - time.Since(cycleStart))
-			log.Printf("Extended by %v, new max time: %v", d, maxTime)
+		case req := <-extendCh:
+			if maxTime <= 0 {
+				req.reply <- ControlResponse{OK: false,
+					Message: "no time limit: nothing to extend"}
+				break
+			}
+			maxTime += req.by
+			left := remainingTime(runStart, maxTime, time.Now())
+			deadline = time.After(left)
+			msg := fmt.Sprintf("extended by %v: maxtime %v, %v left",
+				req.by, maxTime, left.Round(time.Second))
+			log.Print(msg)
+			req.reply <- ControlResponse{OK: true, Message: msg}
 
-		case newCfg := <-reconfigCh:
-			log.Printf("Reconfiguring: shape=%s maxQPS=%d transport=%s", newCfg.Shape, newCfg.MaxQPS, newCfg.Transport)
-			shapeName = newCfg.Shape
-			peakCount = newCfg.Peaks
-			maxQPS = newCfg.MaxQPS
-			cycleDuration = time.Duration(newCfg.Cycle)
-			randomPrefixPct = newCfg.RandomPrefixPct
-			names = newCfg.Names
-			shapeFn = resolveShape()
-			if newCfg.Transport != "" {
-				trafficTransport = newCfg.Transport
-				clients = makeClients(trafficTransport)
-			}
-			if len(newCfg.Targets) > 0 {
-				targets = resolveTargets(newCfg.Targets, names)
-			}
+		case c := <-reconfigCh:
+			shapeFn = applyReconfig(g, c)
 			cycleStart = time.Now()
 
 		case now := <-ticker.C:
@@ -235,14 +253,83 @@ func runTraffic(cmd *cobra.Command, args []string) {
 			if qps < 0 {
 				qps = 0
 			}
-
-			queryNames := names
-			if randomPrefixPct > 0 {
-				queryNames = addRandomPrefixes(names, randomPrefixPct)
-			}
-			targets = sendQueries(targets, queryNames, qps, clients)
+			g.second(qps)
 		}
 	}
+}
+
+// remainingTime is how much of limit is left at now, for a run that
+// began at start. It is negative once the limit has passed.
+func remainingTime(start time.Time, limit time.Duration, now time.Time) time.Duration {
+	return limit - now.Sub(start)
+}
+
+// reconfigCommand is the "run" command that hands this invocation's
+// flags to a running server. Everything the server would otherwise
+// keep from its own command line goes in it.
+func reconfigCommand(names []string) ControlCommand {
+	return ControlCommand{
+		Action:          "run",
+		Shape:           shapeName,
+		Peaks:           peakCount,
+		MaxQPS:          maxQPS,
+		Cycle:           Duration(cycleDuration),
+		Targets:         targetList,
+		Names:           names,
+		RandomPrefixPct: randomPrefixPct,
+		Transport:       trafficTransport,
+		QType:           trafficQType,
+		IPv4Only:        ipv4Only,
+		IPv6Only:        ipv6Only,
+		Port:            trafficPort,
+	}
+}
+
+// applyReconfig makes a running server take the settings in c, which
+// reconfigCommand built from another invocation's flags, and returns
+// the new shape. The invoking command checked them before sending;
+// whatever is still invalid here is logged and the old value kept,
+// since a bad reconfigure should not kill the server.
+func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
+	log.Printf("reconfiguring: shape=%s max=%d cycle=%v qtype=%s port=%d",
+		c.Shape, c.MaxQPS, time.Duration(c.Cycle), c.QType, c.Port)
+	shapeName = c.Shape
+	peakCount = c.Peaks
+	maxQPS = c.MaxQPS
+	if c.Cycle > 0 {
+		cycleDuration = time.Duration(c.Cycle)
+	}
+	randomPrefixPct = c.RandomPrefixPct
+	g.prefixPct = c.RandomPrefixPct
+	if len(c.Names) > 0 {
+		g.names = c.Names
+	}
+	if c.QType != "" {
+		if qt, err := parseQType(c.QType); err != nil {
+			log.Printf("reconfigure: bad qtype %q, keeping %s",
+				c.QType, trafficQType)
+		} else {
+			trafficQType = c.QType
+			g.qtype = qt
+		}
+	}
+	if c.IPv4Only && c.IPv6Only {
+		log.Printf("reconfigure: both -4 and -6, keeping families")
+	} else {
+		ipv4Only, ipv6Only = c.IPv4Only, c.IPv6Only
+	}
+	if c.Port > 0 && c.Port <= 65535 {
+		trafficPort = c.Port
+	}
+	if c.Transport != "" {
+		trafficTransport = c.Transport
+		g.clients = makeClients(trafficTransport)
+	}
+	if len(c.Targets) > 0 {
+		g.targets = resolveTargets(c.Targets, g.names)
+		g.s.forget()
+	}
+	return resolveShape()
 }
 
 // resolveShape returns the ShapeFunc for the current shapeName/peakCount.
@@ -257,7 +344,8 @@ func resolveShape() ShapeFunc {
 	return fn
 }
 
-// loadNames returns qnames from --qname-file, --qname flag, or config.
+// loadNames returns qnames from --qname-file, --qname flag, or config,
+// fully qualified.
 func loadNames() []string {
 	if qnameFile != "" {
 		return loadQnameFile(qnameFile)
@@ -294,62 +382,91 @@ func loadQnameFile(path string) []string {
 	return names
 }
 
-// addRandomPrefixes prepends a random 8-char label to pct% of the qnames.
-func addRandomPrefixes(names []string, pct int) []string {
-	out := make([]string, len(names))
-	for i, name := range names {
-		if rand.Intn(100) < pct {
-			out[i] = randomLabel(8) + "." + name
-		} else {
-			out[i] = name
-		}
-	}
-	return out
-}
-
 const labelChars = "abcdefghijklmnopqrstuvwxyz0123456789"
 
+// randomLabel returns n random characters. It goes on queries, at the
+// query rate, and needs to be unpredictable to a cache, not to an
+// attacker: math/rand is enough.
 func randomLabel(n int) string {
 	b := make([]byte, n)
 	for i := range b {
-		idx, _ := crand.Int(crand.Reader, big.NewInt(int64(len(labelChars))))
-		b[i] = labelChars[idx.Int64()]
+		b[i] = labelChars[rand.Intn(len(labelChars))]
 	}
 	return string(b)
 }
 
-// daemonize forks a child process and exits the parent.
-func daemonize() {
-	// Re-exec ourselves with --server stripped out.
-	args := make([]string, 0, len(os.Args))
-	for _, arg := range os.Args {
-		if arg == "--server" {
-			continue
+// detachedEnv marks the child that daemonize starts. The child gets
+// the parent's arguments unchanged: stripping --server from them once
+// missed --server=true, and every child forked another.
+const detachedEnv = "TDNS_TRAFFIC_DETACHED"
+
+// childEnv returns env with the detached marker set, exactly once.
+func childEnv(env []string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, detachedEnv+"=") {
+			out = append(out, kv)
 		}
-		args = append(args, arg)
+	}
+	return append(out, detachedEnv+"=1")
+}
+
+// isDetachedChild reports whether this process is the child that
+// daemonize started, and clears the marker so that it goes no further.
+func isDetachedChild() bool {
+	if os.Getenv(detachedEnv) != "1" {
+		return false
+	}
+	os.Unsetenv(detachedEnv)
+	return true
+}
+
+// selfPath returns the binary to re-execute. os.Args[0] will not do:
+// for a binary found through $PATH it is a bare name, and StartProcess
+// does not search $PATH.
+func selfPath() (string, error) {
+	if p, err := os.Executable(); err == nil {
+		return p, nil
+	}
+	return exec.LookPath(os.Args[0])
+}
+
+// daemonize starts a detached copy of this process and exits. The copy
+// writes to logOut, the --logfile, or to /dev/null if there is none:
+// the terminal it was started from may be long gone.
+func daemonize(logOut *os.File) {
+	exe, err := selfPath()
+	if err != nil {
+		log.Fatalf("cannot detach: %v", err)
+	}
+	devnull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		log.Fatalf("cannot detach: %v", err)
+	}
+	out := logOut
+	if out == nil {
+		out = devnull
 	}
 
 	attr := &os.ProcAttr{
-		Dir: ".",
-		Env: os.Environ(),
-		Files: []*os.File{
-			os.Stdin,
-			os.Stdout,
-			os.Stderr,
-		},
+		Dir:   ".",
+		Env:   childEnv(os.Environ()),
+		Files: []*os.File{devnull, out, out},
 		Sys: &syscall.SysProcAttr{
 			Setsid: true,
 		},
 	}
 
-	proc, err := os.StartProcess(args[0], args, attr)
+	proc, err := os.StartProcess(exe, os.Args, attr)
 	if err != nil {
-		log.Fatalf("Failed to daemonize: %v", err)
+		log.Fatalf("cannot detach: %v", err)
 	}
 
-	fmt.Printf("Traffic generator running in background, PID %d\n", proc.Pid)
 	if logFile != "" {
-		fmt.Printf("Logging to %s\n", logFile)
+		fmt.Printf("detached: pid %d, logging to %s\n", proc.Pid, logFile)
+	} else {
+		fmt.Printf("detached: pid %d, output to %s (no --logfile)\n",
+			proc.Pid, os.DevNull)
 	}
 	proc.Release()
 	os.Exit(0)
