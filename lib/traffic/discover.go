@@ -254,11 +254,13 @@ func plainPort() string {
 }
 
 // svcbQuery asks server for qname SVCB over UDP, and again over TCP
-// if the answer is truncated. Each query takes a --max-qps slot.
+// if the answer is truncated. Each query takes a --max-qps slot, and
+// carries --privacy like every other query of the run.
 func svcbQuery(server, qname string) (*dns.Msg, error) {
 	m := new(dns.Msg)
 	m.SetQuestion(qname, dns.TypeSVCB)
-	m.SetEdns0(1232, false)
+	m.SetEdns0(ednsUDPSize, false)
+	addPrivacy(m, privacy)
 	c := &dns.Client{Net: "udp", Timeout: 2 * time.Second}
 	ceiling.wait()
 	r, _, err := c.Exchange(m, server)

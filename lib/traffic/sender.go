@@ -45,6 +45,7 @@ type queryOpts struct {
 	qtype       uint16 // 0 means --qtype random: draw one per query
 	prefixPct   int    // share of queries that get a random label
 	randomLabel bool   // every query gets one (--random-label)
+	privacy     privacyChoice
 }
 
 // plan is one second's worth of queries.
@@ -266,8 +267,12 @@ func (s *sender) send(o queryOpts, t *target, name string, nnames int) error {
 		defer func() { <-s.sem }()
 		m := new(dns.Msg)
 		m.SetQuestion(name, qt)
+		addPrivacy(m, o.privacy)
 		r, err := s.exchange(ep, m)
 		ep.st.record(r, err)
+		if o.privacy.on && err == nil {
+			ep.st.recordPrivacy(r)
+		}
 		switch {
 		case errors.Is(err, errNoStream):
 			s.noteSkip(ep)

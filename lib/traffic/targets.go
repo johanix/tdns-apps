@@ -151,8 +151,8 @@ func buildTargets(names []string, qnames []string, probe bool,
 	return targets
 }
 
-// probeTarget sends one query to each of t's endpoints and logs how
-// it went.
+// probeTarget sends one query to each of t's endpoints, with
+// --privacy as the load has it, and logs how it went.
 func probeTarget(t *target, qnames []string) {
 	probeName := "."
 	if len(qnames) > 0 {
@@ -166,6 +166,7 @@ func probeTarget(t *target, qnames []string) {
 		ceiling.wait()
 		m := new(dns.Msg)
 		m.SetQuestion(probeName, probeType)
+		addPrivacy(m, privacy)
 		r, err := ep.exchange(m)
 		if err != nil {
 			log.Printf("Warning: probe %s %s to %s failed: %v "+
