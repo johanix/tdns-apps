@@ -506,6 +506,41 @@ func TestBadReconfigureKeepsOldValues(t *testing.T) {
 	}
 }
 
+// A negative --max used to be taken, on the command line and in a
+// reconfigure, and the run then sent nothing.
+func TestNegativeMaxIsRefused(t *testing.T) {
+	if err := checkMax(-1); err == nil {
+		t.Error("checkMax(-1): no error")
+	}
+	if err := checkMax(0); err != nil {
+		t.Errorf("checkMax(0): %v", err)
+	}
+
+	saved := []any{shapeName, peakCount, maxQPS}
+	defer func() {
+		shapeName, peakCount = saved[0].(string), saved[1].(int)
+		maxQPS = saved[2].(int)
+	}()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	shapeName, peakCount, maxQPS = "sine", 3, 700
+	g := &generator{s: newSender(1)}
+	applyReconfig(g, ControlCommand{Action: "run", Shape: "sine",
+		MaxQPS: -5})
+	if maxQPS != 700 {
+		t.Errorf("max %d, want 700 kept", maxQPS)
+	}
+	if !strings.Contains(buf.String(), "bad max -5") {
+		t.Errorf("log does not mention bad max -5:\n%s", buf.String())
+	}
+	applyReconfig(g, ControlCommand{Action: "run", Shape: "sine"})
+	if maxQPS != 0 {
+		t.Errorf("max %d, want 0 taken", maxQPS)
+	}
+}
+
 // GetShape("peaks") used to fail with a message that listed peaks.
 func TestShapeForPeaks(t *testing.T) {
 	if fn, err := shapeFor("Peaks", 2); err != nil || fn == nil {

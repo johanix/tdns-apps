@@ -95,6 +95,18 @@ func checkQueryFlags() {
 	if _, err := parseTransport(trafficTransport); err != nil {
 		log.Fatalf("bad --transport: %v", err)
 	}
+	if err := checkMax(maxQPS); err != nil {
+		log.Fatalf("bad --max %v", err)
+	}
+}
+
+// checkMax checks a --max value. A negative one used to be taken,
+// and the run then sent nothing.
+func checkMax(n int) error {
+	if n < 0 {
+		return fmt.Errorf("%d: want 0 or more", n)
+	}
+	return nil
 }
 
 // parseTransport checks a --transport value and returns it in lower
