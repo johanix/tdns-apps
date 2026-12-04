@@ -93,6 +93,16 @@ tried, and an `apiservers:` block in this tool's own config beats discovery. A
 conventionally `tdns-server`, and `--apiserver` picks another. Several
 candidates with no conventional name is a refusal, not a guess.
 
+A tdns-auth config with no `apikey` is reached over the server's local admin
+socket, at the path its `apiserver.socket` names. The socket's file
+permissions are the authentication: whoever can open it is admin, which is
+what the keystore calls need, so no key or certificate is involved. Run the
+tool as a user that can open the socket. The path has to be set in the config;
+the daemon's default socket name is not worked out here. Every request names
+the config it was derived from, and a daemon that runs another config refuses
+it. A config with an `apikey` is reached over TCP with that key, as before.
+An `apiservers:` entry can name a socket the same way: `baseurl: unix:///path`.
+
 However it resolves, the resolution is printed before any key is created.
 
 ## Generated zones are legal

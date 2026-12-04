@@ -13,6 +13,9 @@
  * always REPORTED rather than silent: this tool creates key material, and
  * quietly resolving to the wrong keystore is not a mistake that should be
  * possible to make by accident.
+ *
+ * A server config with no API key is reached over the server's local admin
+ * socket instead (apisocket.go), at the path its apiserver.socket names.
  */
 
 package main
@@ -21,6 +24,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -77,6 +81,7 @@ type tdnsAuthView struct {
 		CertFile  string   `yaml:"certfile"`
 		KeyFile   string   `yaml:"keyfile"`
 		UseTLS    bool     `yaml:"usetls"`
+		Socket    string   `yaml:"socket"`
 	} `yaml:"apiserver"`
 }
 
@@ -173,6 +178,11 @@ func serverNames(servers []ApiServerConf) []string {
 
 // fromAuthConfig derives a client connection from the SERVER's own config.
 //
+// With no apiserver.apikey the connection is the server's local admin socket
+// (fromAuthSocket). A tdns-auth without API keys offers admin, which the
+// keystore calls need, only on that socket. Everything below is about the API
+// key connection over TCP.
+//
 // Three things need care. The listen address may be a wildcard, which is a fine
 // thing to bind and a useless thing to dial, so an unspecified host becomes
 // loopback.
@@ -210,12 +220,12 @@ func fromAuthConfig(path string) (ApiServerConf, error) {
 		return ApiServerConf{}, fmt.Errorf("parsing %s: %v", path, err)
 	}
 	a := v.ApiServer
+	if a.ApiKey == "" {
+		return fromAuthSocket(path, a.Socket)
+	}
 	if len(a.Addresses) == 0 {
 		return ApiServerConf{}, fmt.Errorf("%s: apiserver.addresses is empty, "+
 			"so there is no address to connect to", path)
-	}
-	if a.ApiKey == "" {
-		return ApiServerConf{}, fmt.Errorf("%s: apiserver.apikey is empty", path)
 	}
 
 	hostport, err := dialableAddress(a.Addresses[0])
@@ -237,6 +247,48 @@ func fromAuthConfig(path string) (ApiServerConf, error) {
 		ApiKey:     a.ApiKey,
 		AuthMethod: "X-API-Key",
 		RootCAFile: rootCA,
+	}, nil
+}
+
+// fromAuthSocket is the connection to a server whose config (path) has no API
+// key: its local admin socket, at the path apiserver.socket names.
+//
+// The path is NOT worked out when apiserver.socket is unset, although the
+// daemon then serves a socket under a default name. That name is the daemon's
+// rule, and a copy of it here would drift from it; a server that is to be
+// reached this way names its socket in its config. "none" turns the socket
+// off, which leaves no way in at all.
+//
+// Every request names the config the socket was found through, as an
+// absolute path, because that is how the daemon compares it: a socket held by
+// a daemon that runs some other config refuses the request instead of acting
+// on it. This tool creates key material, so the keystore it writes to must be
+// the one the operator named.
+func fromAuthSocket(path, socket string) (ApiServerConf, error) {
+	switch {
+	case socket == "":
+		return ApiServerConf{}, fmt.Errorf("%s: apiserver.apikey is not set, so the "+
+			"server is reached over its local admin socket, but apiserver.socket is "+
+			"not set either; set it to the socket's path", path)
+	case strings.EqualFold(socket, "none"):
+		return ApiServerConf{}, fmt.Errorf("%s: apiserver.apikey is not set and "+
+			"apiserver.socket is \"none\", so there is no way to reach the keystore", path)
+	case !filepath.IsAbs(socket):
+		return ApiServerConf{}, fmt.Errorf("%s: apiserver.socket %q is not an absolute path",
+			path, socket)
+	case len(socket) > maxSocketPathLen:
+		return ApiServerConf{}, fmt.Errorf("%s: apiserver.socket %q is %d bytes; the "+
+			"server serves no socket on a path longer than %d", path, socket, len(socket),
+			maxSocketPathLen)
+	}
+	cfg, err := filepath.Abs(path)
+	if err != nil {
+		return ApiServerConf{}, fmt.Errorf("%s: %v", path, err)
+	}
+	return ApiServerConf{
+		Name:       conventionalAuthServer,
+		BaseUrl:    socketURLPrefix + socket,
+		ConfigFile: cfg,
 	}, nil
 }
 
