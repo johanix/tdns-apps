@@ -176,3 +176,40 @@ func TestResolvePrecedenceAndRefusals(t *testing.T) {
 		t.Error("an auth config with no addresses must be refused")
 	}
 }
+
+// newCliConfig is a tdns-cli config of the newer shape: each entry names its
+// daemon by config file and gives no baseurl.
+const newCliConfig = `
+apiservers:
+   - { name: auth,  role: auth, config-file: /etc/tdns/tdns-auth.yaml }
+   - { name: auth2, role: auth, config-file: /etc/tdns2/tdns-auth.yaml }
+   - { name: imr,   role: imr,  config-file: /etc/tdns/tdns-imr.yaml }
+`
+
+// TestResolveEntryWithoutBaseUrl: an entry with no baseurl has nothing to
+// connect to, and is refused rather than built into a client that exits on
+// an empty CA file. An entry that names its daemon by config-file gets the
+// --tdns-auth to use instead.
+func TestResolveEntryWithoutBaseUrl(t *testing.T) {
+	p := write(t, "tdns-cli.yaml", newCliConfig)
+
+	// No entry has the conventional name, so the refusal is the usual one.
+	_, _, err := ResolveApiServer(&Config{}, ApiOptions{CliFile: p})
+	if err == nil || !strings.Contains(err.Error(), "--apiserver") {
+		t.Errorf("want the ambiguity refusal, got %v", err)
+	}
+
+	_, _, err = ResolveApiServer(&Config{}, ApiOptions{CliFile: p, ServerName: "auth2"})
+	if err == nil || !strings.Contains(err.Error(), "--tdns-auth /etc/tdns2/tdns-auth.yaml") {
+		t.Errorf("want advice to pass --tdns-auth with the entry's config-file, got %v", err)
+	}
+	if err != nil && !strings.Contains(err.Error(), p) {
+		t.Errorf("the error should name the client config, got %v", err)
+	}
+
+	own := &Config{ApiServers: []ApiServerConf{{Name: "own", ApiKey: "own-key"}}}
+	_, _, err = ResolveApiServer(own, ApiOptions{})
+	if err == nil || !strings.Contains(err.Error(), "has no baseurl") {
+		t.Errorf("an own entry with no baseurl must be refused, got %v", err)
+	}
+}

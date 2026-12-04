@@ -102,6 +102,9 @@ the daemon's default socket name is not worked out here. Every request names
 the config it was derived from, and a daemon that runs another config refuses
 it. A config with an `apikey` is reached over TCP with that key, as before.
 An `apiservers:` entry can name a socket the same way: `baseurl: unix:///path`.
+An entry with no `baseurl` is refused. A newer tdns-cli config names each
+daemon by its `config-file:` instead; the tool does not follow that, and the
+refusal names the file to pass with `--tdns-auth`.
 
 However it resolves, the resolution is printed before any key is created.
 

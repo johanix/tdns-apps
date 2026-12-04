@@ -71,7 +71,16 @@ func (o *ApiOptions) AddApiFlags(fs interface {
 // KnownFields: these files are full of keys that are none of our business, and
 // rejecting them would make this fail on every real config.
 type tdnsCliView struct {
-	ApiServers []ApiServerConf `yaml:"apiservers"`
+	ApiServers []cliServerView `yaml:"apiservers"`
+}
+
+// cliServerView is one apiservers: entry of a tdns-cli config. A newer
+// tdns-cli config names a daemon by its config file (config-file:) and gives
+// no baseurl: the CLI finds the daemon's socket through that file. This tool
+// does not follow such an entry, but it says which file to pass instead.
+type cliServerView struct {
+	ApiServerConf `yaml:",inline"`
+	DaemonConfig  string `yaml:"config-file"`
 }
 
 type tdnsAuthView struct {
@@ -103,8 +112,15 @@ func ResolveApiServer(c *Config, o ApiOptions) (ApiServerConf, string, error) {
 		return s, "from " + o.CliFile, err
 
 	case len(c.ApiServers) > 0:
-		s, err := pickServer(c.ApiServers, o.ServerName, "the zonegen config")
-		return s, "from the zonegen config", err
+		const where = "the zonegen config"
+		i, err := pickServer(c.ApiServers, o.ServerName, where)
+		if err != nil {
+			return ApiServerConf{}, "from " + where, err
+		}
+		if err := needBaseUrl(c.ApiServers[i], where, ""); err != nil {
+			return ApiServerConf{}, "from " + where, err
+		}
+		return c.ApiServers[i], "from " + where, nil
 	}
 
 	for _, d := range defaultApiConfigs {
@@ -137,34 +153,64 @@ func fromCliConfig(path, name string) (ApiServerConf, error) {
 	if len(v.ApiServers) == 0 {
 		return ApiServerConf{}, fmt.Errorf("%s declares no apiservers:", path)
 	}
-	return pickServer(v.ApiServers, name, path)
+	servers := make([]ApiServerConf, len(v.ApiServers))
+	for i, e := range v.ApiServers {
+		servers[i] = e.ApiServerConf
+	}
+	i, err := pickServer(servers, name, path)
+	if err != nil {
+		return ApiServerConf{}, err
+	}
+	if err := needBaseUrl(servers[i], path, v.ApiServers[i].DaemonConfig); err != nil {
+		return ApiServerConf{}, err
+	}
+	return servers[i], nil
 }
 
-// pickServer resolves which entry to use. With one entry there is nothing to
-// decide; with several it takes the requested name, or the conventional one,
-// and otherwise refuses -- listing what it saw, because guessing which server
-// to create keys in is exactly the wrong thing to do quietly.
-func pickServer(servers []ApiServerConf, name, where string) (ApiServerConf, error) {
+// pickServer resolves which entry to use, as an index into servers. With one
+// entry there is nothing to decide; with several it takes the requested name,
+// or the conventional one, and otherwise refuses -- listing what it saw,
+// because guessing which server to create keys in is exactly the wrong thing
+// to do quietly.
+func pickServer(servers []ApiServerConf, name, where string) (int, error) {
 	if name != "" {
-		for _, s := range servers {
+		for i, s := range servers {
 			if strings.EqualFold(s.Name, name) {
-				return s, nil
+				return i, nil
 			}
 		}
-		return ApiServerConf{}, fmt.Errorf("%s has no apiservers: entry named %q (has %s)",
+		return -1, fmt.Errorf("%s has no apiservers: entry named %q (has %s)",
 			where, name, strings.Join(serverNames(servers), ", "))
 	}
 	if len(servers) == 1 {
-		return servers[0], nil
+		return 0, nil
 	}
-	for _, s := range servers {
+	for i, s := range servers {
 		if strings.EqualFold(s.Name, conventionalAuthServer) {
-			return s, nil
+			return i, nil
 		}
 	}
-	return ApiServerConf{}, fmt.Errorf(
+	return -1, fmt.Errorf(
 		"%s declares %d apiservers: and none is named %q; pass --apiserver with one of: %s",
 		where, len(servers), conventionalAuthServer, strings.Join(serverNames(servers), ", "))
+}
+
+// needBaseUrl refuses an entry that gives no baseurl, which leaves nothing to
+// connect to. Without this the API client is built on an empty URL and an
+// empty CA file, and the tool exits on reading the CA instead of saying what
+// is wrong. daemonConfig is the daemon config file the entry names instead
+// (config-file:, in a newer tdns-cli config), if any: --tdns-auth with that
+// file reaches the same daemon.
+func needBaseUrl(s ApiServerConf, where, daemonConfig string) error {
+	if s.BaseUrl != "" {
+		return nil
+	}
+	if daemonConfig != "" {
+		return fmt.Errorf("%s: apiservers: entry %q names its daemon by config-file "+
+			"and has no baseurl, which this tool cannot follow; pass --tdns-auth %s",
+			where, s.Name, daemonConfig)
+	}
+	return fmt.Errorf("%s: apiservers: entry %q has no baseurl", where, s.Name)
 }
 
 func serverNames(servers []ApiServerConf) []string {
