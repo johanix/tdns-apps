@@ -18,12 +18,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	tdns "github.com/johanix/tdns/v2"
 )
@@ -53,6 +55,18 @@ const configFileHeader = "X-Tdns-Config-File"
 // maxRefusalBody is how much of a refusal's text is kept for the error.
 const maxRefusalBody = 4096
 
+// socketRequestTimeout bounds the wait for the daemon's answer to a request
+// on the socket. A daemon that accepts the connection and never answers would
+// otherwise hold this tool, and the boot script that runs it, for good. Each
+// keystore call is one key or one listing, so this is far longer than any
+// should take. A var so that a test can shorten it.
+//
+// It is the transport's wait for the response headers, not a timeout on the
+// whole client: the transport hands its error to socketTransport, which can
+// then say which socket did not answer. A client timeout sometimes replaces
+// the error with its own, which names only the placeholder URL.
+var socketRequestTimeout = 2 * time.Minute
+
 // newSocketClient is an API client that sends every request to the local
 // admin socket at sock, with no credential. When configFile is set, every
 // request names it (configFileHeader), so a socket that is held by a daemon
@@ -63,6 +77,7 @@ func newSocketClient(name, sock, configFile string) *tdns.ApiClient {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", sock)
 		},
+		ResponseHeaderTimeout: socketRequestTimeout,
 	}
 	return &tdns.ApiClient{
 		Name:       name,
@@ -83,7 +98,9 @@ func newSocketClient(name, sock, configFile string) *tdns.ApiClient {
 // JSON and drops the status. A refusal (a 412 for another daemon's config, a
 // 403) is plain text, so without this it would read as a JSON syntax error,
 // and the reason the daemon gave would be lost. A JSON body, whatever its
-// status, is handed back: that is the keystore's own answer.
+// status, is handed back: that is the keystore's own answer. So is a
+// redirect (3xx), which is not a refusal: the client follows it, and the
+// request it sends there comes back through here.
 type socketTransport struct {
 	base       http.RoundTripper
 	sock       string
@@ -96,8 +113,18 @@ func (t socketTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		r.Header.Set(configFileHeader, t.configFile)
 	}
 	resp, err := t.base.RoundTrip(r)
-	if err != nil || resp.StatusCode < 300 {
-		return resp, err
+	if err != nil {
+		// A dial error names the socket already. Any other error (no answer
+		// in time, the connection dropped) is reported against the URL, whose
+		// host is a placeholder, so say which socket it was.
+		var oe *net.OpError
+		if errors.As(err, &oe) && oe.Op == "dial" {
+			return nil, err
+		}
+		return nil, fmt.Errorf("no answer from the daemon on %s: %w", t.sock, err)
+	}
+	if resp.StatusCode < 400 {
+		return resp, nil
 	}
 	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt == "application/json" {
 		return resp, nil

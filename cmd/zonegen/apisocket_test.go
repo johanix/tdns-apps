@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 
@@ -117,6 +118,10 @@ type fakeKeystore struct {
 	mu      sync.Mutex
 	keys    map[string]tdns.DnssecKey
 	headers []http.Header
+	paths   []string
+	// redirect, when set, sends every request on the keystore path on to
+	// movedPath with a 307, as a plain redirect does: no body, no type.
+	redirect bool
 	// refuse, when set, answers every request with this plain-text status
 	// and text, as the daemon's http.Error refusals do.
 	refuse     int
@@ -152,16 +157,25 @@ func startFakeKeystore(t *testing.T) *fakeKeystore {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/keystore", f.serve)
+	mux.HandleFunc(movedPath, f.serve)
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
 	return f
 }
 
+// movedPath is where a redirecting fakeKeystore sends its requests.
+const movedPath = "/api/v1/keystore-moved"
+
 func (f *fakeKeystore) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.headers = append(f.headers, r.Header.Clone())
+	f.paths = append(f.paths, r.URL.Path)
+	if f.redirect && r.URL.Path != movedPath {
+		http.Redirect(w, r, movedPath, http.StatusTemporaryRedirect)
+		return
+	}
 	if f.refuse != 0 {
 		http.Error(w, f.refuseText, f.refuse)
 		return
@@ -213,6 +227,12 @@ func (f *fakeKeystore) seen() []http.Header {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]http.Header(nil), f.headers...)
+}
+
+func (f *fakeKeystore) seenPaths() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.paths...)
 }
 
 // socketAuthConfig is a server config with no apikey whose socket is sock.
@@ -371,5 +391,121 @@ func TestConfiguredSocketEntry(t *testing.T) {
 
 	if _, err := NewKeyManager(ApiServerConf{Name: "rel", BaseUrl: "unix://run/auth.sock"}); err == nil {
 		t.Error("a unix:// URL with a relative path must be refused")
+	}
+}
+
+// TestSocketRedirectIsFollowed: a redirect is not a refusal. The plain-text
+// refusal handling must leave a 3xx to the client, which follows it, and the
+// request it sends on still names the config.
+func TestSocketRedirectIsFollowed(t *testing.T) {
+	f := startFakeKeystore(t)
+	f.redirect = true
+	cfg := socketAuthConfig(t, f.sock)
+	km := socketKeyManager(t, cfg)
+
+	if _, err := km.EnsureKeys("example.", "ED25519", "ED25519"); err != nil {
+		t.Fatalf("ensure keys through a redirect: %v", err)
+	}
+	var moved int
+	for _, p := range f.seenPaths() {
+		if p == movedPath {
+			moved++
+		}
+	}
+	if moved == 0 {
+		t.Fatalf("no request reached %s: %v", movedPath, f.seenPaths())
+	}
+	for i, h := range f.seen() {
+		if got := h.Get(configFileHeader); got != cfg {
+			t.Errorf("request %d: %s = %q, want %q", i, configFileHeader, got, cfg)
+		}
+	}
+}
+
+// TestSocketDaemonThatNeverAnswers: a daemon that takes the connection and
+// never answers is an error once the request times out, not a hang, and the
+// error names the socket rather than the placeholder URL.
+func TestSocketDaemonThatNeverAnswers(t *testing.T) {
+	sock := filepath.Join(shortTempDir(t), "auth.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen on %s: %v", sock, err)
+	}
+	var mu sync.Mutex
+	var held []net.Conn
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			held = append(held, c)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range held {
+			c.Close()
+		}
+	})
+
+	old := socketRequestTimeout
+	socketRequestTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { socketRequestTimeout = old })
+	km := socketKeyManager(t, socketAuthConfig(t, sock))
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := km.EnsureKeys("example.", "ED25519", "ED25519")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "no answer from the daemon on "+sock) {
+			t.Fatalf("want a timeout that names the socket %s, got %v", sock, err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a daemon that never answers held the request past its timeout")
+	}
+}
+
+// TestSocketRelativeConfigPathIsSentAbsolute: --tdns-auth may be a relative
+// path, but the daemon compares the header with its own config as a file, so
+// what is sent must be absolute and name the same file.
+func TestSocketRelativeConfigPathIsSentAbsolute(t *testing.T) {
+	f := startFakeKeystore(t)
+	dir := t.TempDir()
+	body := "apiserver:\n   socket: " + f.sock + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "tdns-auth.yaml"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	km := socketKeyManager(t, "tdns-auth.yaml")
+
+	if _, err := km.EnsureKeys("example.", "ED25519", "ED25519"); err != nil {
+		t.Fatalf("ensure keys: %v", err)
+	}
+	want, err := os.Stat(filepath.Join(dir, "tdns-auth.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := f.seen()
+	if len(headers) == 0 {
+		t.Fatal("the fake keystore saw no request")
+	}
+	for i, h := range headers {
+		got := h.Get(configFileHeader)
+		if !filepath.IsAbs(got) {
+			t.Fatalf("request %d: %s = %q, want an absolute path", i, configFileHeader, got)
+		}
+		fi, err := os.Stat(got)
+		if err != nil || !os.SameFile(fi, want) {
+			t.Errorf("request %d: %s = %q is not the config that was named (%v)",
+				i, configFileHeader, got, err)
+		}
 	}
 }
