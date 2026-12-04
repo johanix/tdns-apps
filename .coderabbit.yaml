@@ -4,9 +4,11 @@ language: "en-US"
 reviews:
   profile: "assertive"
 
-  # Only review Go source under cmd/. Each app there is its own Go module.
+  # Only review Go source under cmd/ and lib/. Each app under cmd/ is its
+  # own Go module, and lib/ is one more.
   path_filters:
     - "cmd/**/*.go"
+    - "lib/**/*.go"
     - "!**/testdata/**"
     - "!**/fixtures/**"
     - "!**/vendor/**"

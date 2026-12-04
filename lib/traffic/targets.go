@@ -23,31 +23,79 @@ var (
 var discoverOut io.Writer
 
 // target is one address queries go to, with an endpoint for each
-// transport in --transport. Queries to it go round-robin over them.
+// transport in --transport. Queries to it go round-robin over them,
+// weighted where discovery found an oots signal.
 type target struct {
 	key  string // the address, or the target as given (discovery)
 	eps  []*endpoint
+	seq  []int // the order of a weighted round; nil: eps in turn
 	next atomic.Uint64
 }
 
-// pick returns the endpoint for the next query to t, round-robin.
-// The names rotate too, nnames of them, so plain k mod transports
-// would give a name the same transport every time when the counts
-// share a factor (3 zones over 3 transports: each zone always over
-// one). So then the rotation shifts by one each time the two line up
-// again: every name meets every transport, and each transport still
-// gets its share. Counts with no common factor, one name among them,
-// meet every pair as they are, and get plain round-robin.
+// setWeights makes queries go over t's endpoints by weight, one
+// weight per endpoint: a smooth weighted round-robin (the kind nginx
+// uses), worked out once as the order of one round, so that it is
+// deterministic and the endpoints are interleaved rather than taken
+// in runs. Equal weights leave plain round-robin.
+func (t *target) setWeights(w []int) {
+	t.seq = nil
+	if len(w) != len(t.eps) || len(w) == 0 {
+		return
+	}
+	g, equal := 0, true
+	for _, x := range w {
+		if x <= 0 {
+			return
+		}
+		g = int(gcd(uint64(g), uint64(x)))
+		equal = equal && x == w[0]
+	}
+	if equal {
+		return
+	}
+	total := 0
+	for i := range w {
+		total += w[i] / g
+	}
+	cur := make([]int, len(w))
+	for range total {
+		best := 0
+		for i := range w {
+			cur[i] += w[i] / g
+			if cur[i] > cur[best] {
+				best = i
+			}
+		}
+		cur[best] -= total
+		t.seq = append(t.seq, best)
+	}
+}
+
+// pick returns the endpoint for the next query to t, round-robin
+// over the endpoints, or over the order of a weighted round
+// (setWeights). The names rotate too, nnames of them, so plain k mod
+// the round would give a name the same endpoint every time when the
+// counts share a factor (3 zones over 3 transports: each zone always
+// over one). So then the rotation shifts by one each time the two
+// line up again: every name meets every endpoint, and each endpoint
+// still gets its share. Counts with no common factor, one name among
+// them, meet every pair as they are, and get plain round-robin.
 func (t *target) pick(nnames int) *endpoint {
 	k := t.next.Add(1) - 1
 	n := uint64(len(t.eps))
-	nn := uint64(max(nnames, 1))
-	g := gcd(nn, n)
-	if g == 1 {
-		return t.eps[k%n]
+	if len(t.seq) > 0 {
+		n = uint64(len(t.seq))
 	}
-	period := nn / g * n
-	return t.eps[(k+k/period)%n]
+	nn := uint64(max(nnames, 1))
+	i := k % n
+	if g := gcd(nn, n); g != 1 {
+		period := nn / g * n
+		i = (k + k/period) % n
+	}
+	if len(t.seq) > 0 {
+		return t.eps[t.seq[i]]
+	}
+	return t.eps[i]
 }
 
 func gcd(a, b uint64) uint64 {
