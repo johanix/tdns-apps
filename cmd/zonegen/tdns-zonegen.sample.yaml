@@ -39,6 +39,10 @@
 # A tdns-cli.yaml usually declares several servers; the authoritative one is
 # conventionally named "tdns-server". Use --apiserver to pick another.
 #
+# A tdns-auth config with no apikey is reached over the server's local admin
+# socket, at the path its apiserver.socket names; run as a user that can open
+# it. An entry below can name a socket too: baseurl: unix:///path/to/socket
+#
 # apiservers:
 #    - name:        tdns-server
 #      baseurl:     https://127.0.0.1:8989/api/v1

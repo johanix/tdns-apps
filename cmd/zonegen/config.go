@@ -35,12 +35,22 @@ type Config struct {
 
 // ApiServerConf points at the tdns-auth whose keystore holds the keys. Same
 // shape as tdns-cli's, which is what lets --tdns-cli lift one verbatim.
+//
+// A BaseUrl of the form unix:///path is the server's local admin socket, as
+// in tdns's own client: no key, no TLS, and ApiKey, AuthMethod and RootCAFile
+// are not used.
 type ApiServerConf struct {
 	Name       string `yaml:"name"`
 	BaseUrl    string `yaml:"baseurl"`
 	ApiKey     string `yaml:"apikey"`
 	AuthMethod string `yaml:"authmethod"`
 	RootCAFile string `yaml:"rootcafile"`
+
+	// ConfigFile is the server config a socket connection was derived from
+	// (fromAuthSocket), as an absolute path. Every request on the socket
+	// names it, and a daemon that runs another config refuses the request.
+	// Never read from a config file.
+	ConfigFile string `yaml:"-"`
 }
 
 type ZonegenConf struct {

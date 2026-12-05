@@ -43,7 +43,16 @@ type KeyManager struct {
 // the global client table tdns-cli builds from its own multi-role config,
 // which is machinery a single-server tool has no use for. The typed keystore
 // call below IS reused -- it is the one piece worth sharing.
+//
+// A unix:// base URL is the server's local admin socket (apisocket.go); the
+// keystore calls are the same over either.
 func NewKeyManager(s ApiServerConf) (*KeyManager, error) {
+	if sock, ok := strings.CutPrefix(s.BaseUrl, socketURLPrefix); ok {
+		if !strings.HasPrefix(sock, "/") {
+			return nil, fmt.Errorf("%s: a local socket is unix:///absolute/path", s.BaseUrl)
+		}
+		return &KeyManager{api: newSocketClient(s.Name, sock, s.ConfigFile), baseUrl: s.BaseUrl}, nil
+	}
 	authMethod := s.AuthMethod
 	if authMethod == "" {
 		authMethod = "X-API-Key"

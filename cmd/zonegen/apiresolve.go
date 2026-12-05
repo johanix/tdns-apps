@@ -13,6 +13,9 @@
  * always REPORTED rather than silent: this tool creates key material, and
  * quietly resolving to the wrong keystore is not a mistake that should be
  * possible to make by accident.
+ *
+ * A server config with no API key is reached over the server's local admin
+ * socket instead (apisocket.go), at the path its apiserver.socket names.
  */
 
 package main
@@ -21,6 +24,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -67,7 +71,16 @@ func (o *ApiOptions) AddApiFlags(fs interface {
 // KnownFields: these files are full of keys that are none of our business, and
 // rejecting them would make this fail on every real config.
 type tdnsCliView struct {
-	ApiServers []ApiServerConf `yaml:"apiservers"`
+	ApiServers []cliServerView `yaml:"apiservers"`
+}
+
+// cliServerView is one apiservers: entry of a tdns-cli config. A newer
+// tdns-cli config names a daemon by its config file (config-file:) and gives
+// no baseurl: the CLI finds the daemon's socket through that file. This tool
+// does not follow such an entry, but it says which file to pass instead.
+type cliServerView struct {
+	ApiServerConf `yaml:",inline"`
+	DaemonConfig  string `yaml:"config-file"`
 }
 
 type tdnsAuthView struct {
@@ -77,6 +90,7 @@ type tdnsAuthView struct {
 		CertFile  string   `yaml:"certfile"`
 		KeyFile   string   `yaml:"keyfile"`
 		UseTLS    bool     `yaml:"usetls"`
+		Socket    string   `yaml:"socket"`
 	} `yaml:"apiserver"`
 }
 
@@ -98,8 +112,15 @@ func ResolveApiServer(c *Config, o ApiOptions) (ApiServerConf, string, error) {
 		return s, "from " + o.CliFile, err
 
 	case len(c.ApiServers) > 0:
-		s, err := pickServer(c.ApiServers, o.ServerName, "the zonegen config")
-		return s, "from the zonegen config", err
+		const where = "the zonegen config"
+		i, err := pickServer(c.ApiServers, o.ServerName, where)
+		if err != nil {
+			return ApiServerConf{}, "from " + where, err
+		}
+		if err := needBaseUrl(c.ApiServers[i], where, ""); err != nil {
+			return ApiServerConf{}, "from " + where, err
+		}
+		return c.ApiServers[i], "from " + where, nil
 	}
 
 	for _, d := range defaultApiConfigs {
@@ -132,34 +153,64 @@ func fromCliConfig(path, name string) (ApiServerConf, error) {
 	if len(v.ApiServers) == 0 {
 		return ApiServerConf{}, fmt.Errorf("%s declares no apiservers:", path)
 	}
-	return pickServer(v.ApiServers, name, path)
+	servers := make([]ApiServerConf, len(v.ApiServers))
+	for i, e := range v.ApiServers {
+		servers[i] = e.ApiServerConf
+	}
+	i, err := pickServer(servers, name, path)
+	if err != nil {
+		return ApiServerConf{}, err
+	}
+	if err := needBaseUrl(servers[i], path, v.ApiServers[i].DaemonConfig); err != nil {
+		return ApiServerConf{}, err
+	}
+	return servers[i], nil
 }
 
-// pickServer resolves which entry to use. With one entry there is nothing to
-// decide; with several it takes the requested name, or the conventional one,
-// and otherwise refuses -- listing what it saw, because guessing which server
-// to create keys in is exactly the wrong thing to do quietly.
-func pickServer(servers []ApiServerConf, name, where string) (ApiServerConf, error) {
+// pickServer resolves which entry to use, as an index into servers. With one
+// entry there is nothing to decide; with several it takes the requested name,
+// or the conventional one, and otherwise refuses -- listing what it saw,
+// because guessing which server to create keys in is exactly the wrong thing
+// to do quietly.
+func pickServer(servers []ApiServerConf, name, where string) (int, error) {
 	if name != "" {
-		for _, s := range servers {
+		for i, s := range servers {
 			if strings.EqualFold(s.Name, name) {
-				return s, nil
+				return i, nil
 			}
 		}
-		return ApiServerConf{}, fmt.Errorf("%s has no apiservers: entry named %q (has %s)",
+		return -1, fmt.Errorf("%s has no apiservers: entry named %q (has %s)",
 			where, name, strings.Join(serverNames(servers), ", "))
 	}
 	if len(servers) == 1 {
-		return servers[0], nil
+		return 0, nil
 	}
-	for _, s := range servers {
+	for i, s := range servers {
 		if strings.EqualFold(s.Name, conventionalAuthServer) {
-			return s, nil
+			return i, nil
 		}
 	}
-	return ApiServerConf{}, fmt.Errorf(
+	return -1, fmt.Errorf(
 		"%s declares %d apiservers: and none is named %q; pass --apiserver with one of: %s",
 		where, len(servers), conventionalAuthServer, strings.Join(serverNames(servers), ", "))
+}
+
+// needBaseUrl refuses an entry that gives no baseurl, which leaves nothing to
+// connect to. Without this the API client is built on an empty URL and an
+// empty CA file, and the tool exits on reading the CA instead of saying what
+// is wrong. daemonConfig is the daemon config file the entry names instead
+// (config-file:, in a newer tdns-cli config), if any: --tdns-auth with that
+// file reaches the same daemon.
+func needBaseUrl(s ApiServerConf, where, daemonConfig string) error {
+	if s.BaseUrl != "" {
+		return nil
+	}
+	if daemonConfig != "" {
+		return fmt.Errorf("%s: apiservers: entry %q names its daemon by config-file "+
+			"and has no baseurl, which this tool cannot follow; pass --tdns-auth %s",
+			where, s.Name, daemonConfig)
+	}
+	return fmt.Errorf("%s: apiservers: entry %q has no baseurl", where, s.Name)
 }
 
 func serverNames(servers []ApiServerConf) []string {
@@ -172,6 +223,11 @@ func serverNames(servers []ApiServerConf) []string {
 }
 
 // fromAuthConfig derives a client connection from the SERVER's own config.
+//
+// With no apiserver.apikey the connection is the server's local admin socket
+// (fromAuthSocket). A tdns-auth without API keys offers admin, which the
+// keystore calls need, only on that socket. Everything below is about the API
+// key connection over TCP.
 //
 // Three things need care. The listen address may be a wildcard, which is a fine
 // thing to bind and a useless thing to dial, so an unspecified host becomes
@@ -210,12 +266,12 @@ func fromAuthConfig(path string) (ApiServerConf, error) {
 		return ApiServerConf{}, fmt.Errorf("parsing %s: %v", path, err)
 	}
 	a := v.ApiServer
+	if a.ApiKey == "" {
+		return fromAuthSocket(path, a.Socket)
+	}
 	if len(a.Addresses) == 0 {
 		return ApiServerConf{}, fmt.Errorf("%s: apiserver.addresses is empty, "+
 			"so there is no address to connect to", path)
-	}
-	if a.ApiKey == "" {
-		return ApiServerConf{}, fmt.Errorf("%s: apiserver.apikey is empty", path)
 	}
 
 	hostport, err := dialableAddress(a.Addresses[0])
@@ -237,6 +293,48 @@ func fromAuthConfig(path string) (ApiServerConf, error) {
 		ApiKey:     a.ApiKey,
 		AuthMethod: "X-API-Key",
 		RootCAFile: rootCA,
+	}, nil
+}
+
+// fromAuthSocket is the connection to a server whose config (path) has no API
+// key: its local admin socket, at the path apiserver.socket names.
+//
+// The path is NOT worked out when apiserver.socket is unset, although the
+// daemon then serves a socket under a default name. That name is the daemon's
+// rule, and a copy of it here would drift from it; a server that is to be
+// reached this way names its socket in its config. "none" turns the socket
+// off, which leaves no way in at all.
+//
+// Every request names the config the socket was found through, as an
+// absolute path, because that is how the daemon compares it: a socket held by
+// a daemon that runs some other config refuses the request instead of acting
+// on it. This tool creates key material, so the keystore it writes to must be
+// the one the operator named.
+func fromAuthSocket(path, socket string) (ApiServerConf, error) {
+	switch {
+	case socket == "":
+		return ApiServerConf{}, fmt.Errorf("%s: apiserver.apikey is not set, so the "+
+			"server is reached over its local admin socket, but apiserver.socket is "+
+			"not set either; set it to the socket's path", path)
+	case strings.EqualFold(socket, "none"):
+		return ApiServerConf{}, fmt.Errorf("%s: apiserver.apikey is not set and "+
+			"apiserver.socket is \"none\", so there is no way to reach the keystore", path)
+	case !filepath.IsAbs(socket):
+		return ApiServerConf{}, fmt.Errorf("%s: apiserver.socket %q is not an absolute path",
+			path, socket)
+	case len(socket) > maxSocketPathLen:
+		return ApiServerConf{}, fmt.Errorf("%s: apiserver.socket %q is %d bytes; the "+
+			"server serves no socket on a path longer than %d", path, socket, len(socket),
+			maxSocketPathLen)
+	}
+	cfg, err := filepath.Abs(path)
+	if err != nil {
+		return ApiServerConf{}, fmt.Errorf("%s: %v", path, err)
+	}
+	return ApiServerConf{
+		Name:       conventionalAuthServer,
+		BaseUrl:    socketURLPrefix + socket,
+		ConfigFile: cfg,
 	}, nil
 }
 
