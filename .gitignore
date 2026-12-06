@@ -40,6 +40,7 @@ cmd/tdns-ddep/tdns-ddep
 cmd/ddep/tdns-ddep
 cmd/traffic/tdns-traffic
 cmd/scanner/tdns-scanner
+cmd/reporter/tdns-reporter
 cmd/sewhois/tdns-sewhois
 cmd/sewhois/*.sqlite
 cmd/sewhois/*.sqlite-wal
