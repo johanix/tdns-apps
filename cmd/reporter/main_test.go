@@ -5,9 +5,9 @@ import (
 	"net"
 	"slices"
 	"testing"
+	"time"
 
 	tdns "github.com/johanix/tdns/v2"
-	edns0 "github.com/johanix/tdns/v2/edns0"
 	"github.com/miekg/dns"
 )
 
@@ -63,15 +63,30 @@ func TestSetErrorChannelListener(t *testing.T) {
 	}
 }
 
-// The handler registerErrorChannelHandler adds answers as the tdns v1 DNS
-// engine did for a reporter: an error channel report (RFC 9567) NOERROR,
-// any other query REFUSED.
-func TestErrorChannelHandler(t *testing.T) {
+// The error channel, set up as main sets it up (setErrorChannelListener,
+// registerErrorChannelHandler, DnsEngine), answers over the wire as the
+// tdns v1 reporter did: an error channel report (RFC 9567) NOERROR, any
+// other query REFUSED. Without the registered handler the engine REFUSES
+// the report too, and answers the id.server CH query itself.
+func TestErrorChannelEngine(t *testing.T) {
 	setAppDetails()
+
+	addr := freeLoopbackAddr(t)
+	var conf tdns.Config
+	setErrorChannelListener(&conf, addr)
 	if err := registerErrorChannelHandler(); err != nil {
 		t.Fatalf("registerErrorChannelHandler: %v", err)
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	// DnsEngine returns once its UDP sockets are bound; the servers run on
+	// until ctx is cancelled.
+	if err := tdns.DnsEngine(ctx, &conf); err != nil {
+		t.Fatalf("DnsEngine: %v", err)
+	}
+
+	client := &dns.Client{Net: "udp", Timeout: 2 * time.Second}
 	for _, tc := range []struct {
 		qname string
 		qtype uint16
@@ -83,42 +98,29 @@ func TestErrorChannelHandler(t *testing.T) {
 		{"id.server.", dns.TypeTXT, dns.ClassCHAOS, dns.RcodeRefused},
 	} {
 		t.Run(tc.qname, func(t *testing.T) {
-			r := new(dns.Msg)
-			r.SetQuestion(tc.qname, tc.qtype)
-			r.Question[0].Qclass = tc.class
-			opts, err := edns0.ExtractFlagsAndEDNS0Options(r)
+			m := new(dns.Msg)
+			m.SetQuestion(tc.qname, tc.qtype)
+			m.Question[0].Qclass = tc.class
+			r, _, err := client.Exchange(m, addr)
 			if err != nil {
-				t.Fatalf("ExtractFlagsAndEDNS0Options: %v", err)
+				t.Fatalf("query to %s: %v", addr, err)
 			}
-			w := &recordingWriter{}
-			err = tdns.DefaultQueryHandler(context.Background(), &tdns.DnsQueryRequest{
-				ResponseWriter: w, Msg: r, Qname: tc.qname, Qtype: tc.qtype, Options: opts,
-			})
-			if err != nil {
-				t.Fatalf("handler returned %v, want the query handled", err)
-			}
-			if w.msg == nil {
-				t.Fatal("handler wrote no answer")
-			}
-			if w.msg.Rcode != tc.rcode {
-				t.Errorf("rcode = %s, want %s", dns.RcodeToString[w.msg.Rcode], dns.RcodeToString[tc.rcode])
+			if r.Rcode != tc.rcode {
+				t.Errorf("rcode = %s, want %s", dns.RcodeToString[r.Rcode], dns.RcodeToString[tc.rcode])
 			}
 		})
 	}
 }
 
-// recordingWriter is a dns.ResponseWriter that keeps the message written.
-type recordingWriter struct{ msg *dns.Msg }
-
-func (w *recordingWriter) LocalAddr() net.Addr {
-	return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 53}
+// freeLoopbackAddr returns a 127.0.0.1 address with a port that was free
+// for UDP a moment ago.
+func freeLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("finding a free port: %v", err)
+	}
+	addr := pc.LocalAddr().String()
+	pc.Close()
+	return addr
 }
-func (w *recordingWriter) RemoteAddr() net.Addr {
-	return &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 5300}
-}
-func (w *recordingWriter) WriteMsg(m *dns.Msg) error   { w.msg = m; return nil }
-func (w *recordingWriter) Write(b []byte) (int, error) { return len(b), nil }
-func (w *recordingWriter) Close() error                { return nil }
-func (w *recordingWriter) TsigStatus() error           { return nil }
-func (w *recordingWriter) TsigTimersOnly(bool)         {}
-func (w *recordingWriter) Hijack()                     {}

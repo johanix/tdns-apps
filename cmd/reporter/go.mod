@@ -9,7 +9,6 @@ replace github.com/miekg/dns => github.com/johanix/dns v1.1.72-johanix.6
 
 require (
 	github.com/johanix/tdns/v2 v2.0.0-20261204223307-fbb0687a7540
-	github.com/johanix/tdns/v2/edns0 v0.0.0-20261204223307-fbb0687a7540
 	github.com/miekg/dns v1.1.70
 	github.com/spf13/viper v1.16.0
 )
@@ -29,6 +28,7 @@ require (
 	github.com/johanix/tdns/v2/algorithms v0.0.0-20261204223307-fbb0687a7540 // indirect
 	github.com/johanix/tdns/v2/cache v0.0.0-20261204223307-fbb0687a7540 // indirect
 	github.com/johanix/tdns/v2/core v0.0.0-20261204223307-fbb0687a7540 // indirect
+	github.com/johanix/tdns/v2/edns0 v0.0.0-20261204223307-fbb0687a7540 // indirect
 	github.com/johanix/tdns/v2/imr v0.0.0-20261204223307-fbb0687a7540 // indirect
 	github.com/leodido/go-urn v1.4.0 // indirect
 	github.com/magiconair/properties v1.8.7 // indirect
