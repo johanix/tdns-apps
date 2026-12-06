@@ -11,7 +11,7 @@ errors and problems.
 The tdns-cli tool has a new sub command, "report" which may be used to
 test and demonstrate this functionality. Example:
 
-tdns-cli report -z foffa.z2.axfr.net -S johani -D "no coffee"
+tdns-cli report -z example.com -S johani -D "no coffee"
 
 Arguments are:
 -z zonename
@@ -20,8 +20,14 @@ Arguments are:
 --ede num    EDE code point to set
 -D "details" additional text describing the problem
 
+Configuration (tdns v2)
 
+The error channel ("errorchannel" in reporters.active) listens on
+reporters.errorchannel.listen, over Do53 unless listeners.transports names
+other transports. A config written for the v1 library may have set
+dnsengine.transports, dnsengine.certfile or dnsengine.keyfile: v2 does not
+read the dnsengine: block, so move those settings to listeners:.
 
-
-
-
+The management API is served on apiserver.addresses over TLS 1.3, with
+clients by certificate pin in the access file, and on the local admin
+socket. reporter.api.listen and apiserver.apikey are no longer read.

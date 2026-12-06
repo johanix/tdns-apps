@@ -1,10 +1,10 @@
 # Aggregate targets across the apps in this directory.
 #
-# Only tdns-zonegen is listed. The other apps here build against different
-# trees (whois-status against tdns-transport, reporter and scanner against the
-# legacy tdns/ module), so an "all" that swept them in would fail for reasons
-# unrelated to whatever you were doing. Add an app to PKG_APPS below when it
-# is known to build.
+# Only the apps in PKG_APPS are listed. whois-status builds against a
+# different tree (tdns-transport), so an "all" that swept it in would fail for
+# reasons unrelated to whatever you were doing. reporter and scanner build
+# against tdns v2 but are not packaged. Add an app to PKG_APPS below when it is
+# known to build.
 
 # The apps shipped in the package. ONE package for the repo, deliberately: a
 # collection of micro-packages is more to build, publish, install and keep from

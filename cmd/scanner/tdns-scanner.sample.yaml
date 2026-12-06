@@ -1,12 +1,19 @@
 include:
 #   - scanner-zones.yaml
 
+# The management API: TLS 1.3, clients by certificate pin in the access
+# file (tdns-scanner-access.yaml next to this one), and the local admin
+# socket. tdns v2 has no API key.
 apiserver:
-   usetls:		true
    addresses:           [ 127.0.0.1:8082 ]
-   apikey:              you-have-stolen-my-frotzblinger
    certFile:            /etc/tdns/certs/localhost..crt
    keyFile:             /etc/tdns/certs/localhost..key
+
+# Not used: the scanner serves no DNS. tdns v2 refuses a scanner config
+# without it all the same.
+listeners:
+   addresses:           [ 127.0.0.1:53 ]
+   transports:          [ do53 ]
 
 service:
    name:                TDNS-SCANNER

@@ -1,56 +1,54 @@
 module tdns-reporter
 
-go 1.24.0
+go 1.25.2
 
-replace (
-	github.com/johanix/tdns/tdns => ../../../tdns/tdns
-	github.com/johanix/tdns/tdns/cache => ../../../tdns/tdns/cache
-	github.com/johanix/tdns/tdns/core => ../../../tdns/tdns/core
-	github.com/johanix/tdns/tdns/edns0 => ../../../tdns/tdns/edns0
-)
+// The johanix fork of miekg/dns, at the tag tdns/v2 is built with. A replace
+// applies only in the main module, so the one in tdns/v2's go.mod does not
+// reach this one: keep the two at the same tag.
+replace github.com/miekg/dns => github.com/johanix/dns v1.1.72-johanix.6
 
 require (
-	github.com/go-playground/validator/v10 v10.22.1 // indirect
-	github.com/gorilla/mux v1.8.1 // indirect
-	github.com/mattn/go-sqlite3 v1.14.16 // indirect
-	github.com/miekg/dns v1.1.68 // indirect
-	github.com/spf13/pflag v1.0.6 // indirect
+	github.com/johanix/tdns/v2 v2.0.0-20261204223307-fbb0687a7540
+	github.com/miekg/dns v1.1.70
 	github.com/spf13/viper v1.16.0
 )
 
-require github.com/johanix/tdns/tdns v0.0.0-00010101000000-000000000000
-
 require (
+	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/fsnotify/fsnotify v1.6.0 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.3 // indirect
 	github.com/go-playground/locales v0.14.1 // indirect
 	github.com/go-playground/universal-translator v0.18.1 // indirect
+	github.com/go-playground/validator/v10 v10.22.1 // indirect
 	github.com/gookit/color v1.5.4 // indirect
 	github.com/gookit/goutil v0.6.15 // indirect
+	github.com/gorilla/mux v1.8.1 // indirect
 	github.com/hashicorp/hcl v1.0.0 // indirect
-	github.com/johanix/tdns/tdns/cache v0.0.0-00010101000000-000000000000 // indirect
-	github.com/johanix/tdns/tdns/core v0.0.0-00010101000000-000000000000 // indirect
-	github.com/johanix/tdns/tdns/edns0 v0.0.0-00010101000000-000000000000 // indirect
+	github.com/johanix/dnssec-algorithms v0.0.0-20261111143226-7198849ded4b // indirect
+	github.com/johanix/tdns/v2/algorithms v0.0.0-20261204223307-fbb0687a7540 // indirect
+	github.com/johanix/tdns/v2/cache v0.0.0-20261204223307-fbb0687a7540 // indirect
+	github.com/johanix/tdns/v2/core v0.0.0-20261204223307-fbb0687a7540 // indirect
+	github.com/johanix/tdns/v2/edns0 v0.0.0-20261204223307-fbb0687a7540 // indirect
+	github.com/johanix/tdns/v2/imr v0.0.0-20261204223307-fbb0687a7540 // indirect
 	github.com/leodido/go-urn v1.4.0 // indirect
 	github.com/magiconair/properties v1.8.7 // indirect
+	github.com/mattn/go-sqlite3 v1.14.52 // indirect
 	github.com/mitchellh/mapstructure v1.5.0 // indirect
-	github.com/orcaman/concurrent-map/v2 v2.0.1 // indirect
 	github.com/pelletier/go-toml/v2 v2.0.8 // indirect
-	github.com/quic-go/quic-go v0.58.0 // indirect
+	github.com/quic-go/quic-go v0.59.1 // indirect
 	github.com/spf13/afero v1.9.5 // indirect
 	github.com/spf13/cast v1.5.1 // indirect
 	github.com/spf13/jwalterweatherman v1.1.0 // indirect
+	github.com/spf13/pflag v1.0.6 // indirect
 	github.com/subosito/gotenv v1.4.2 // indirect
-	github.com/twotwotwo/sorts v0.0.0-20160814051341-bf5c1f2b8553 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
-	golang.org/x/crypto v0.46.0 // indirect
-	golang.org/x/exp v0.0.0-20240506185415-9bf2ced13842 // indirect
-	golang.org/x/mod v0.30.0 // indirect
-	golang.org/x/net v0.47.0 // indirect
-	golang.org/x/sync v0.19.0 // indirect
-	golang.org/x/sys v0.39.0 // indirect
-	golang.org/x/text v0.32.0 // indirect
-	golang.org/x/tools v0.39.0 // indirect
+	golang.org/x/crypto v0.52.0 // indirect
+	golang.org/x/mod v0.35.0 // indirect
+	golang.org/x/net v0.55.0 // indirect
+	golang.org/x/sync v0.20.0 // indirect
+	golang.org/x/sys v0.45.0 // indirect
+	golang.org/x/text v0.37.0 // indirect
+	golang.org/x/tools v0.44.0 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.0.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
