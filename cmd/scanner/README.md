@@ -2,15 +2,16 @@
 
 ## Description
 
-**tdns-scanner** is a service that accepts scanning requests via a REST API. 
-Requests list one or more zones and one or more things to look up and compare
+**tdns-scanner** is a service that runs the tdns scanner on its own. Scan
+requests list one or more zones and one or more things to look up and compare
 to possible existing data. Typical data to look up include child CDS and CSYNC
 records (CDS, CSYNC) and DNSKEY records. It analyzes CSYNC records according to
 RFC 7477 to detect and process delegation changes in child zones.
 
-The scanner receives scan requests via an API endpoint or internal channels,
-processes them, and can send RFC 9567 error reports when certain conditions are
-met.
+The scanner takes scan requests from an internal queue, processes them, and
+can send RFC 9567 error reports when certain conditions are met. In tdns, the
+`/scanner` API endpoint and CDS, CSYNC and DNSKEY NOTIFYs feed that queue.
+tdns-scanner has neither today; see [API](#api) below.
 
 ## Functionality
 
@@ -56,14 +57,18 @@ The scanner is configured via a YAML configuration file (default:
 `tdns-scanner.yaml`). Key configuration sections include:
 
 - `scanner.interval`: Interval in seconds between scan cycles (minimum 10 seconds)
-- `apiserver`: API server configuration for receiving scan requests
+- `apiserver`: the management API: TLS 1.3 on `addresses`, clients by
+  certificate pin in the access file, and the local admin socket
+- `listeners`: required by tdns v2, although the scanner serves no DNS
 - `imrengine`: Internal resolver (IMR) configuration for DNS queries
 - `log.file`: Log file path
 - `db.file`: Database file path for storing scanner state
 
 ## API
 
-The scanner exposes an API endpoint `/scanner` that accepts scan requests:
-
-- **scan**: Request an immediate scan of specified zones for a given RRtype
-- **status**: Get scanner status information
+tdns-scanner serves the common management endpoints (`/ping`, `/command`,
+`/config`, `/access`, `/debug`). It does not serve the `/scanner` endpoints
+(scan, status, delete) that the CLI's `scanner` commands call: tdns
+registers those only in its full API router, and tdns-scanner uses the
+simple one. It runs no DNS listener either, so no NOTIFY reaches it. The
+scanner built on the v1 library had neither.

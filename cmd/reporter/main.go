@@ -45,9 +45,12 @@ func activeReporters(active []string) (notify, errorChannel bool) {
 	return notify, errorChannel
 }
 
-// setErrorChannelListener points the DNS engine at addr, over Do53 unless
-// the config names other transports. In tdns v2 the engine listens where
-// listeners: says; in v1 that was dnsengine:.
+// setErrorChannelListener points the DNS engine at addr. The engine always
+// serves Do53 there, and adds DoT, DoH or DoQ when listeners.transports
+// names them and listeners.certfile and keyfile load. Naming do53 when the
+// config names no transports keeps the engine from warning that it is
+// missing. In tdns v2 the engine listens where listeners: says; in v1 that
+// was dnsengine:.
 func setErrorChannelListener(conf *tdns.Config, addr string) {
 	conf.Listeners.Addresses = []string{addr}
 	if len(conf.Listeners.Transports) == 0 {
