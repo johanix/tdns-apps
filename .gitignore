@@ -39,6 +39,7 @@ go.work.sum
 cmd/tdns-ddep/tdns-ddep
 cmd/ddep/tdns-ddep
 cmd/traffic/tdns-traffic
+cmd/scanner/tdns-scanner
 cmd/sewhois/tdns-sewhois
 cmd/sewhois/*.sqlite
 cmd/sewhois/*.sqlite-wal
