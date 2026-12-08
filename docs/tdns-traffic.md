@@ -96,6 +96,7 @@ shape.
 | `--transport LIST` | `name[:port]` items, comma-separated: `udp` (default), `tcp`, `dot`, `doq`, `doh`; `both` is `udp,tcp`; or `discover`. Anything else is an error. See [Transports](#transports) |
 | `--conns N` | Connections per target per transport, for tcp, dot, doq and doh (default: 1) |
 | `--tls-verify` | Verify TLS certificates (default: not verified) |
+| `--ca-file FILE` | PEM file of the CA certificates that `--tls-verify` and discovery's verdicts trust (default: the system's roots) |
 | `--server-name NAME` | TLS server name, and the name discovery asks about first, for targets given as addresses |
 | `--doh-path PATH` | DoH path (default: `/dns-query`) |
 | `--ddr-strict` | With `discover`, refuse a resolver's unverified endpoints |
@@ -178,9 +179,10 @@ If a server instance is already running, `run` sends it the new
 settings instead of starting a second instance. Shape, peaks, max,
 max-qps, cycle, targets, qnames (with `--zones` and `--labels-file`
 applied), random label, qtype, port, transport list, conns,
-tls-verify, server-name, doh-path, ddr-strict, random prefix,
-privacy and `-4`/`-6` all take the new invocation's values, defaults
-included.
+tls-verify, ca-file, server-name, doh-path, ddr-strict, random
+prefix, privacy and `-4`/`-6` all take the new invocation's values,
+defaults included. The `--ca-file` path is sent made absolute, and
+the server reads the file.
 The targets are resolved (or discovered) and probed again, new
 connections are opened, and the old ones are closed once the queries
 in flight on them are done. `--maxtime` and `--logfile` are ignored
@@ -188,10 +190,11 @@ on a reconfigure, and `run` says so; use `extend` to change the time
 limit. `--server` needs no `--maxtime` on a reconfigure.
 
 The running server logs any value it cannot use (an unknown shape
-or transport, a port or prefix out of range, targets none of which
-resolve) and keeps the one it had. The port, `-4`/`-6` and the
-connection settings (transport list, conns, tls-verify, server-name,
-doh-path, ddr-strict) go with the targets, since they say which
+or transport, a port or prefix out of range, a `--ca-file` it cannot
+read, targets none of which resolve) and keeps the one it had. The
+port, `-4`/`-6` and the connection settings (transport list, conns,
+tls-verify, ca-file, server-name, doh-path, ddr-strict) go with the
+targets, since they say which
 endpoints the targets become: if none of the new targets resolves,
 or discovery finds nothing usable, the server keeps its targets and
 all of these. `run` checks its flags before it sends them, so this
@@ -261,7 +264,10 @@ again, and the backoff covers the connect, not the TLS handshake.
 Certificates are not verified by default, since load is usually sent
 to servers by address. `--tls-verify` turns verification on. The
 name sent in SNI, and verified, is the target's hostname, or
-`--server-name` for a target given as an address.
+`--server-name` for a target given as an address. The certificate is
+verified against the system's roots, or against the CA certificates
+in `--ca-file` (PEM) for servers with certificates from a CA of
+their own, such as a test CA.
 
 #### Discovery
 
@@ -269,14 +275,18 @@ name sent in SNI, and verified, is the target's hostname, or
 and which transports it offers, over plain DNS (`--port`, else 53),
 and uses **every** transport it offers, not only the one of the
 highest priority. The kind of server is decided from its answer,
-not from how the target was written.
+not from how the target was written. The asking is tdns's discovery
+package (`github.com/johanix/tdns/v2/core/discovery`), which
+`dog +discover` uses too, so the two read a server the same way.
 
 1. **The first question is a guess.** A target with a name (a
    hostname, or an address with `--server-name`) is asked for
    `_dns.<name> SVCB`; a bare address for `_dns.resolver.arpa. SVCB`
    (RFC 9462 section 4). It goes with RD set, over UDP, then over TCP
-   if the answer is truncated or none comes. Like every discovery
-   query it takes a `--max-qps` slot and carries `--privacy`.
+   if the answer is truncated or none comes. A truncated answer that
+   no complete TCP answer replaces gives its header only: its records
+   are not used. Like every discovery query it takes a `--max-qps`
+   slot and carries `--privacy`.
 2. **The RA bit of the response, whatever its rcode, gives the
    type:** set, a resolver; clear, an auth server. One exception: a
    resolver-style answer to `_dns.resolver.arpa.` proves a resolver,
@@ -306,10 +316,14 @@ not from how the target was written.
    stays with udp, and the warning says to give `--server-name`.
 7. **No response at all** leaves the target with udp, and a warning.
 
-AliasMode is followed once, from where it came. A record that makes
+A CNAME chain in the answer is followed. Where the answer leads on,
+by AliasMode or by a CNAME chain that ends at a name with no SVCB in
+the answer, that name is asked once more, of the same server: one
+step, whichever kind, and the report names it. A record that makes
 a key mandatory that tdns-traffic does not understand is skipped (RFC
 9462 section 3), and so is one that makes mandatory a key it does
-not hold (RFC 9460 section 8). An oots value that does not decode
+not hold (RFC 9460 section 8); a skipped record does not decide the
+style of the signal. An oots value that does not decode
 (empty, cut short, a token twice) makes the whole message unreadable;
 its header still gives the type, and the answer counts as negative.
 
@@ -324,11 +338,14 @@ left out. The transports found share the load equally, round-robin.
 signal) is read as tdns-imr reads it, so that a load test sends the
 server the mix a tdns resolver would:
 
-- The tokens are `udp`, `tcp`, `dot`, `doq` and `doh`, each with a
-  weight from 0 to 100 (above 100 reads as 100). `do53:N` reads as
-  `udp:N` and `tcp:N`; it carries no target or port, and is ignored
-  in a record that has one. An explicit `udp` or `tcp` wins over it.
-  Other tokens are skipped.
+- The tokens are `udp`, `tcp`, `dot`, `doq` and `doh`, read
+  lowercased, each with a weight from 0 to 100 (above 100 reads as
+  100). `do53:N` reads as `udp:N` and `tcp:N`; it carries no target
+  or port, and is ignored in a record that has one. An explicit `udp`
+  or `tcp` wins over it. Other tokens are skipped. A record whose
+  oots offers nothing after that (only other tokens, or only `do53`
+  on a record with a target) is no signal, as for tdns-imr; a
+  resolver-style record beside it is then read by alpn.
 - A transport named in several records takes its weight and endpoint
   from the record of the lowest priority, then the lowest RDATA, so
   `.` before a target on equal priority (tdns
@@ -336,7 +353,11 @@ server the mix a tdns resolver would:
 - An endpoint is the record's TargetName (the server's own address
   for `.`) on the record's `port`, else the transport's default. The
   port applies to every transport the record names. udp at `.` with
-  no port is on the port discovery asked on.
+  no port is on the port discovery asked on. Reached through an
+  AliasMode record, `.` names the alias target's host (the owner at
+  the end of the alias without its `_dns.` label), as tdns-imr reads
+  it: unless that host is the server itself, its addresses are looked
+  up, and it is the endpoint's TLS name.
 - **The shares are tdns-imr's** (tdns `transportPool`, without
   privacy). Each encrypted transport with a weight above 1 has that
   weight as its percentage of the target's queries; udp has what is
@@ -362,7 +383,7 @@ server the mix a tdns resolver would:
 - A transport with no address of the family asked for is left out,
   as if the signal did not name it, and the shares are worked out
   over the rest. A transport at several addresses splits its share
-  among them.
+  evenly among them, without changing its part of the whole.
 - No encrypted transport above weight 1: the target gets udp alone,
   and the report says `signal: udp only`, which is not a failure.
   Encrypted transports offered and none usable from here: the target
@@ -375,14 +396,23 @@ rotation over the names as round-robin is, so that every name meets
 every endpoint. `--max-qps` still caps the total.
 
 The addresses of the target name come from the additional section,
-then the hints, then by resolving the name, never for resolver.arpa.
-When the target's own address is among them, only that is used, so
-the load stays where it was aimed. `-4` and `-6` apply. A target
+then the hints, then by resolving the name, never for resolver.arpa;
+`-4` and `-6` filter each source before the next is tried. When the
+target's own address is among them, only that is used, so the load
+stays where it was aimed. A target
 name with no address left is not used, and listed as ignored; only
 a `.` target (and one under resolver.arpa) stands for the address
 that was asked, and falls back to it. TargetNames are honoured
 without DNSSEC validation, which tdns-imr would require: this is a
 load generator, pointed at servers by its operator.
+
+The TLS name (SNI) and the DoH host: a resolver found by name is
+authenticated by that name whatever the TargetName (RFC 9462 section
+5), and that name is its SNI and its DoH host (RFC 9461 sections 3
+and 5). A resolver found through resolver.arpa gets the TargetName as
+SNI and its own address as the DoH host (RFC 9462 section 6.3). An
+auth server's endpoint gets the TargetName, or the server's name for
+`.`.
 
 A resolver's endpoints get a verdict, from a handshake that counts
 as no query. Found through resolver.arpa:
@@ -396,7 +426,8 @@ as no query. Found through resolver.arpa:
 
 Found through `_dns.<name>` (a resolver given by name, RFC 9462
 section 5): **verified** when the chain verifies and the certificate
-holds that name in a dNSName subjectAltName, else **unverified**. An
+holds that name in a dNSName subjectAltName, else **unverified**. The
+chain is verified against `--ca-file`, else the system's roots. An
 unverified endpoint is warned about and used anyway; `--ddr-strict`
 refuses it.
 

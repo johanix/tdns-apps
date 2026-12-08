@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -47,12 +48,13 @@ var (
 // target go when the round-robin over its transports picks this one.
 type endpoint struct {
 	kind     string
-	addr     string // ip:port
-	host     string // the target this endpoint belongs to
-	sni      string // TLS server name: a hostname, or the IP itself
-	verify   bool   // verify the certificate against sni
-	dohURL   string // the URL a DoH POST goes to
-	httpHost string // the Host for DoH, "" for the URL's
+	addr     string         // ip:port
+	host     string         // the target this endpoint belongs to
+	sni      string         // TLS server name: a hostname, or the IP itself
+	verify   bool           // verify the certificate against sni
+	roots    *x509.CertPool // what verify trusts; nil: the system's roots
+	dohURL   string         // the URL a DoH POST goes to
+	httpHost string         // the Host for DoH, "" for the URL's
 	conns    []conduit
 	next     atomic.Uint64
 	st       *epStats
@@ -93,8 +95,9 @@ type endpointConfig struct {
 	host     string // target key, for counts and logs
 	sni      string // "" means the IP
 	verify   bool
-	dohPath  string // a path or URI template; POST expands it empty
-	httpHost string // name or address for the DoH Host; see dohHost
+	roots    *x509.CertPool // nil: the system's roots
+	dohPath  string         // a path or URI template; POST expands it empty
+	httpHost string         // name or address for the DoH Host; see dohHost
 	conns    int
 }
 
@@ -112,6 +115,7 @@ func newEndpoint(cfg endpointConfig, st *epStats) *endpoint {
 		host:     cfg.host,
 		sni:      sni,
 		verify:   cfg.verify,
+		roots:    cfg.roots,
 		httpHost: dohHost(cfg.httpHost, cfg.port),
 		st:       st,
 	}
@@ -181,11 +185,13 @@ func expandDoHPath(tmpl string) string {
 }
 
 // tlsConfig is the client TLS config for ep: no verification unless
-// --tls-verify, since load usually goes to servers by IP.
+// --tls-verify, since load usually goes to servers by IP; then
+// against --ca-file, or the system's roots.
 func tlsConfig(ep *endpoint, alpn ...string) *tls.Config {
 	return &tls.Config{
 		ServerName:         ep.sni,
 		InsecureSkipVerify: !ep.verify,
+		RootCAs:            ep.roots,
 		NextProtos:         alpn,
 		MinVersion:         tls.VersionTLS12,
 	}

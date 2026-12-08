@@ -99,6 +99,11 @@ func checkQueryFlags() {
 	if connsPerTarget < 1 || connsPerTarget > 64 {
 		log.Fatalf("bad --conns %d: want 1-64", connsPerTarget)
 	}
+	roots, err := loadRoots(caFile)
+	if err != nil {
+		log.Fatalf("bad --ca-file: %v", err)
+	}
+	rootCAs = roots
 	if err := checkMax(maxQPS); err != nil {
 		log.Fatalf("bad --max %v", err)
 	}

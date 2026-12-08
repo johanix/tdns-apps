@@ -10,6 +10,7 @@ package traffic
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -390,15 +391,19 @@ func TestDiscoveryAndProbeCarryIt(t *testing.T) {
 	defer func() { privacy = saved }()
 	ps := newPrivacyServer(t)
 
-	privacy = privacyChoice{true, privacyOpportunistic}
-	if _, err := svcbQuery(ps.addr, "_dns.resolver.arpa."); err != nil {
-		t.Fatal(err)
-	}
+	withQueryGlobals(t)
 	host, port, _ := net.SplitHostPort(ps.addr)
 	var p int
 	for _, ch := range port {
 		p = p*10 + int(ch-'0')
 	}
+
+	// An empty answer with RA clear, to an address with no PTR: one
+	// question, and the target stays with udp.
+	privacy = privacyChoice{true, privacyOpportunistic}
+	trafficPort = p
+	closeTargets(discoverTargets([]string{host}, nil, false,
+		newStatsTable(), io.Discard), 0)
 	tg := &target{key: host, eps: []*endpoint{newEndpoint(endpointConfig{
 		kind: kindUDP, ip: net.ParseIP(host), port: p, host: host},
 		&epStats{})}}
