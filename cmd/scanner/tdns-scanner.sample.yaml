@@ -1,4 +1,4 @@
-include:
+# include:
 #   - scanner-zones.yaml
 
 # The management API: TLS 1.3, clients by certificate pin in the access
@@ -24,12 +24,6 @@ service:
 # imrengine:
 #    active:              true   # Set to false to disable IMR. Defaults to true if not specified.
 #    root-hints:          ""   # Optional: path to root hints file. If empty, uses compiled-in hints.
-
-common:
-   command:             /usr/local/libexec/tdns-scanner
-   rootca:              ../etc/certs/PublicRootCAs.pem
-   debug:               true
-   verbose:             true
 
 log:
    file:                /var/log/tdns/tdns-scanner.log
