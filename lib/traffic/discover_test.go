@@ -10,6 +10,7 @@ package traffic
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"net"
@@ -119,6 +120,9 @@ func TestDiscoverConfigFromFlags(t *testing.T) {
 	withQueryGlobals(t)
 	savedPrivacy := privacy
 	t.Cleanup(func() { privacy = savedPrivacy })
+	savedRoots := rootCAs
+	t.Cleanup(func() { rootCAs = savedRoots })
+	rootCAs = x509.NewCertPool()
 	trafficPort, serverName, dohPath = 5353, "ns.example.test", "/q"
 	ddrStrict, privacy = true, privacyChoice{true, privacyOpportunistic}
 	for _, c := range []struct {
@@ -136,7 +140,7 @@ func TestDiscoverConfigFromFlags(t *testing.T) {
 	}
 	cfg := discoverConfig()
 	if cfg.Port != 5353 || cfg.ServerName != "ns.example.test" ||
-		cfg.DoHPath != "/q" || !cfg.Strict ||
+		cfg.DoHPath != "/q" || cfg.RootCAs != rootCAs || !cfg.Strict ||
 		cfg.StrictFlag != "--ddr-strict" ||
 		cfg.NoNameHint != "give --server-name" ||
 		cfg.Timeout != discoverTimeout || cfg.DialTimeout != dialTimeout {

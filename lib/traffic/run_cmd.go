@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"bufio"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -311,6 +313,7 @@ func reconfigCommand(names []string) ControlCommand {
 		QPSCeiling:      qpsCeiling,
 		Conns:           connsPerTarget,
 		TLSVerify:       tlsVerify,
+		CAFile:          absPath(caFile),
 		ServerName:      serverName,
 		DoHPath:         dohPath,
 		DDRStrict:       ddrStrict,
@@ -395,6 +398,18 @@ func applyReconfig(g *generator, c ControlCommand) ShapeFunc {
 	return shapeFn
 }
 
+// absPath is path made absolute, so that a server with another
+// working directory reads the same file; "" stays "".
+func absPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
+}
+
 // endpointSettings are the settings that say which endpoints a
 // target becomes: --port, -4/-6 and how to connect.
 type endpointSettings struct {
@@ -403,20 +418,23 @@ type endpointSettings struct {
 	transport        string
 	conns            int
 	verify           bool
+	caFile           string
+	roots            *x509.CertPool
 	serverName, path string
 	strict           bool
 }
 
 func currentEndpointSettings() endpointSettings {
 	return endpointSettings{trafficPort, ipv4Only, ipv6Only,
-		trafficTransport, connsPerTarget, tlsVerify, serverName,
-		dohPath, ddrStrict}
+		trafficTransport, connsPerTarget, tlsVerify, caFile, rootCAs,
+		serverName, dohPath, ddrStrict}
 }
 
 func (e endpointSettings) restore() {
 	trafficPort, ipv4Only, ipv6Only = e.port, e.v4, e.v6
 	trafficTransport, connsPerTarget = e.transport, e.conns
 	tlsVerify, serverName, dohPath = e.verify, e.serverName, e.path
+	caFile, rootCAs = e.caFile, e.roots
 	ddrStrict = e.strict
 }
 
@@ -452,6 +470,14 @@ func applyTargets(g *generator, c ControlCommand) {
 		connsPerTarget = c.Conns
 	}
 	tlsVerify, serverName, ddrStrict = c.TLSVerify, c.ServerName, c.DDRStrict
+	if c.CAFile != caFile {
+		if roots, err := loadRoots(c.CAFile); err != nil {
+			log.Printf("reconfigure: bad --ca-file: %v; keeping %q",
+				err, caFile)
+		} else {
+			caFile, rootCAs = c.CAFile, roots
+		}
+	}
 	if c.DoHPath != "" {
 		dohPath = c.DoHPath
 	}

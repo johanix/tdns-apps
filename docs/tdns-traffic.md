@@ -96,6 +96,7 @@ shape.
 | `--transport LIST` | `name[:port]` items, comma-separated: `udp` (default), `tcp`, `dot`, `doq`, `doh`; `both` is `udp,tcp`; or `discover`. Anything else is an error. See [Transports](#transports) |
 | `--conns N` | Connections per target per transport, for tcp, dot, doq and doh (default: 1) |
 | `--tls-verify` | Verify TLS certificates (default: not verified) |
+| `--ca-file FILE` | PEM file of the CA certificates that `--tls-verify` and discovery's verdicts trust (default: the system's roots) |
 | `--server-name NAME` | TLS server name, and the name discovery asks about first, for targets given as addresses |
 | `--doh-path PATH` | DoH path (default: `/dns-query`) |
 | `--ddr-strict` | With `discover`, refuse a resolver's unverified endpoints |
@@ -178,9 +179,10 @@ If a server instance is already running, `run` sends it the new
 settings instead of starting a second instance. Shape, peaks, max,
 max-qps, cycle, targets, qnames (with `--zones` and `--labels-file`
 applied), random label, qtype, port, transport list, conns,
-tls-verify, server-name, doh-path, ddr-strict, random prefix,
-privacy and `-4`/`-6` all take the new invocation's values, defaults
-included.
+tls-verify, ca-file, server-name, doh-path, ddr-strict, random
+prefix, privacy and `-4`/`-6` all take the new invocation's values,
+defaults included. The `--ca-file` path is sent made absolute, and
+the server reads the file.
 The targets are resolved (or discovered) and probed again, new
 connections are opened, and the old ones are closed once the queries
 in flight on them are done. `--maxtime` and `--logfile` are ignored
@@ -188,10 +190,11 @@ on a reconfigure, and `run` says so; use `extend` to change the time
 limit. `--server` needs no `--maxtime` on a reconfigure.
 
 The running server logs any value it cannot use (an unknown shape
-or transport, a port or prefix out of range, targets none of which
-resolve) and keeps the one it had. The port, `-4`/`-6` and the
-connection settings (transport list, conns, tls-verify, server-name,
-doh-path, ddr-strict) go with the targets, since they say which
+or transport, a port or prefix out of range, a `--ca-file` it cannot
+read, targets none of which resolve) and keeps the one it had. The
+port, `-4`/`-6` and the connection settings (transport list, conns,
+tls-verify, ca-file, server-name, doh-path, ddr-strict) go with the
+targets, since they say which
 endpoints the targets become: if none of the new targets resolves,
 or discovery finds nothing usable, the server keeps its targets and
 all of these. `run` checks its flags before it sends them, so this
@@ -261,7 +264,10 @@ again, and the backoff covers the connect, not the TLS handshake.
 Certificates are not verified by default, since load is usually sent
 to servers by address. `--tls-verify` turns verification on. The
 name sent in SNI, and verified, is the target's hostname, or
-`--server-name` for a target given as an address.
+`--server-name` for a target given as an address. The certificate is
+verified against the system's roots, or against the CA certificates
+in `--ca-file` (PEM) for servers with certificates from a CA of
+their own, such as a test CA.
 
 #### Discovery
 
@@ -420,7 +426,8 @@ as no query. Found through resolver.arpa:
 
 Found through `_dns.<name>` (a resolver given by name, RFC 9462
 section 5): **verified** when the chain verifies and the certificate
-holds that name in a dNSName subjectAltName, else **unverified**. An
+holds that name in a dNSName subjectAltName, else **unverified**. The
+chain is verified against `--ca-file`, else the system's roots. An
 unverified endpoint is warned about and used anyway; `--ddr-strict`
 refuses it.
 

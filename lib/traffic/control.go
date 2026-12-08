@@ -42,6 +42,7 @@ type ControlCommand struct {
 	Transport  string `json:"transport,omitempty"`
 	Conns      int    `json:"conns,omitempty"`
 	TLSVerify  bool   `json:"tls_verify,omitempty"`
+	CAFile     string `json:"ca_file,omitempty"` // absolute; "": the system's roots
 	ServerName string `json:"server_name,omitempty"`
 	DoHPath    string `json:"doh_path,omitempty"`
 	DDRStrict  bool   `json:"ddr_strict,omitempty"`

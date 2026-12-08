@@ -159,6 +159,7 @@ func RegisterFlags(fs *pflag.FlagSet) {
 	fs.IntVar(&trafficPort, "port", 0, "Port for transports without their own\n(default: 53 udp/tcp, 853 dot/doq, 443\ndoh)")
 	fs.IntVar(&connsPerTarget, "conns", 1, "Connections per target and transport\n(tcp, dot, doq, doh)")
 	fs.BoolVar(&tlsVerify, "tls-verify", false, "Verify TLS certificates (default: no,\nfor load by address)")
+	fs.StringVar(&caFile, "ca-file", "", "PEM file of the CA certificates that\n--tls-verify and discover's verdicts\ntrust (default: the system's)")
 	fs.StringVar(&serverName, "server-name", "", "TLS name (SNI, and the name verified),\nand the name discover asks about first,\nfor targets given as addresses")
 	fs.StringVar(&dohPath, "doh-path", "/dns-query", "DoH path to POST to")
 	fs.BoolVar(&ddrStrict, "ddr-strict", false, "discover: refuse a resolver's endpoints\nneither verified nor opportunistic")

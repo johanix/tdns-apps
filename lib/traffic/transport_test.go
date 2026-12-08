@@ -7,13 +7,17 @@
 package traffic
 
 import (
+	"crypto/x509"
 	"encoding/binary"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -546,5 +550,82 @@ func TestDoHDialBackoff(t *testing.T) {
 	if !errors.Is(err, errBackoff) || time.Since(start) > 50*time.Millisecond {
 		t.Errorf("second query: %v after %v, want an at-once backoff "+
 			"error", err, time.Since(start))
+	}
+}
+
+// --ca-file: with --tls-verify, a DoH endpoint whose certificate only
+// that CA vouches for answers; without the file it is refused.
+func TestCAFileIsTrustedByTLSVerify(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			m := new(dns.Msg)
+			if err := m.Unpack(b); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			out, _ := new(dns.Msg).SetReply(m).Pack()
+			w.Header().Set("Content-Type", "application/dns-message")
+			w.Write(out)
+		}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	addr := srv.Listener.Addr().(*net.TCPAddr)
+
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{
+		Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := loadRoots(path)
+	if err != nil || roots == nil {
+		t.Fatalf("loadRoots: %v, %v", roots, err)
+	}
+	for _, c := range []struct {
+		roots *x509.CertPool
+		ok    bool
+	}{{roots, true}, {nil, false}} {
+		ep := newEndpoint(endpointConfig{kind: kindDoH, ip: addr.IP,
+			port: addr.Port, host: "127.0.0.1", verify: true,
+			roots: c.roots, conns: 1}, &epStats{})
+		m := new(dns.Msg)
+		m.SetQuestion("a.example.", dns.TypeA)
+		_, err := ep.exchange(m)
+		ep.close()
+		if (err == nil) != c.ok {
+			t.Errorf("roots %v: %v, want ok %v", c.roots != nil, err, c.ok)
+		}
+	}
+}
+
+// --ca-file "" is the system's roots; a file with no PEM certificate,
+// or none at all, is an error.
+func TestLoadRoots(t *testing.T) {
+	if p, err := loadRoots(""); p != nil || err != nil {
+		t.Errorf(`loadRoots(""): %v, %v`, p, err)
+	}
+	junk := filepath.Join(t.TempDir(), "junk.pem")
+	os.WriteFile(junk, []byte("not a certificate\n"), 0o644)
+	for _, path := range []string{junk, junk + ".missing"} {
+		if _, err := loadRoots(path); err == nil {
+			t.Errorf("loadRoots(%s): no error", path)
+		}
+	}
+}
+
+// A reconfigure carries --ca-file as an absolute path, so that a
+// server in another directory reads the same file.
+func TestReconfigureCarriesCAFile(t *testing.T) {
+	saved := caFile
+	defer func() { caFile = saved }()
+	caFile = "ca.pem"
+	c := reconfigCommand(nil)
+	if !filepath.IsAbs(c.CAFile) || filepath.Base(c.CAFile) != "ca.pem" {
+		t.Errorf("CAFile %q, want an absolute path to ca.pem", c.CAFile)
+	}
+	caFile = ""
+	if c := reconfigCommand(nil); c.CAFile != "" {
+		t.Errorf("CAFile %q for no --ca-file", c.CAFile)
 	}
 }
