@@ -35,7 +35,8 @@ any of dot, doh and doq that listeners.transports names when the
 certificate in listeners.certfile and listeners.keyfile loads. A config
 written for the v1 library may have a dnsengine: block: v2 refuses to
 start with one, so move its transports, certfile and keyfile settings
-to listeners:.
+to listeners: and remove the block. The address stays in
+reporters.errorchannel.listen.
 
 The management API is served on apiserver.addresses over TLS 1.3, with
 clients by certificate pin in the access file, and on the local admin

@@ -9,10 +9,11 @@ apiserver:
    certFile:            /etc/tdns/certs/localhost..crt
    keyFile:             /etc/tdns/certs/localhost..key
 
-# Not used: the scanner serves no DNS. tdns v2 refuses a scanner config
-# without it all the same.
+# Not used: the scanner serves no DNS and does not bind this address.
+# tdns v2 refuses a scanner config without a listeners: block all the
+# same, so this one names a high loopback port.
 listeners:
-   addresses:           [ 127.0.0.1:53 ]
+   addresses:           [ 127.0.0.1:5399 ]
    transports:          [ do53 ]
 
 service:
