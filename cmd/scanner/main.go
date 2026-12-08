@@ -12,14 +12,21 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/johanix/tdns/tdns"
+	tdns "github.com/johanix/tdns/v2"
 )
 
-func main() {
+// setAppDetails tells the tdns library which app this is. MainInit derives
+// the default config file (/etc/tdns/tdns-scanner.yaml) from the name, and
+// the type selects the scanner's config checks and KeyDB.
+func setAppDetails() {
 	tdns.Globals.App.Type = tdns.AppTypeScanner
 	tdns.Globals.App.Version = appVersion
 	tdns.Globals.App.Name = appName
 	tdns.Globals.App.Date = appDate
+}
+
+func main() {
+	setAppDetails()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

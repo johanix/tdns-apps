@@ -6,46 +6,96 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"github.com/johanix/tdns/tdns"
+	tdns "github.com/johanix/tdns/v2"
 	"github.com/spf13/viper"
 )
 
-func main() {
-	var conf tdns.Config
-
+// setAppDetails tells the tdns library which app this is. MainInit derives
+// the default config file (/etc/tdns/tdns-reporter.yaml) from the name, and
+// the type selects the reporter's config checks and its answer to error
+// channel queries.
+func setAppDetails() {
 	tdns.Globals.App.Type = tdns.AppTypeReporter
 	tdns.Globals.App.Version = appVersion
 	tdns.Globals.App.Name = appName
 	tdns.Globals.App.Date = appDate
+}
 
-	if err := conf.MainInit(context.Background(), ""); err != nil { // Empty string means derive from Globals.App.Name
+// activeReporters says which of the two servers reporters.active asks for:
+// "notify" (the NOTIFY-only server) and "errorchannel" (the DNS engine, for
+// RFC 9567 error channel reports). An empty list means notify only.
+func activeReporters(active []string) (notify, errorChannel bool) {
+	if len(active) == 0 {
+		active = []string{"notify"}
+	}
+	for _, srv := range active {
+		switch srv {
+		case "notify":
+			notify = true
+		case "errorchannel":
+			errorChannel = true
+		}
+	}
+	return notify, errorChannel
+}
+
+// setErrorChannelListener points the DNS engine at addr, over Do53 unless
+// the config names other transports. In tdns v2 the engine listens where
+// listeners: says; in v1 that was dnsengine:.
+func setErrorChannelListener(conf *tdns.Config, addr string) {
+	conf.Listeners.Addresses = []string{addr}
+	if len(conf.Listeners.Transports) == 0 {
+		conf.Listeners.Transports = []string{"do53"}
+	}
+}
+
+// registerErrorChannelHandler makes the DNS engine answer queries at all.
+// The library's default query handler is what answers an error channel
+// report for a reporter (a well-formed _er. name is logged and answered
+// NOERROR, anything else is REFUSED), but MainInit registers it only for
+// an app that serves zones, which a reporter does not. Without it the
+// engine REFUSES every query, reports included. In tdns v1 the engine did
+// this itself.
+//
+// Registered after MainInit, so it lands once, in the library's list of
+// handlers for all query types. Were it registered by MainInit too (a
+// reporter config with zones), the first copy answers every query and the
+// second is never asked.
+func registerErrorChannelHandler() error {
+	return tdns.RegisterQueryHandler(0, tdns.DefaultQueryHandler)
+}
+
+func main() {
+	var conf tdns.Config
+
+	setAppDetails()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := conf.MainInit(ctx, ""); err != nil { // Empty string means derive from Globals.App.Name
 		tdns.Shutdowner(&conf, fmt.Sprintf("init: %v", err))
 	}
 
-	router, err := conf.SetupSimpleAPIRouter(context.Background())
+	router, err := conf.SetupSimpleAPIRouter(ctx)
 	if err != nil {
 		tdns.Shutdowner(&conf, fmt.Sprintf("router: %v", err))
 	}
 
-	// Start API HTTP server
-	apiAddr := viper.GetString("reporter.api.listen")
-	if apiAddr == "" {
-		apiAddr = ":8080"
+	// The management API, served as every tdns v2 daemon serves it: TLS 1.3
+	// on apiserver.addresses, clients by certificate pin in the access file,
+	// and the local admin socket. tdns v2 has no API key, so the plain HTTP
+	// server on reporter.api.listen that v1 ran here would refuse every
+	// request.
+	if err := tdns.APIdispatcher(&conf, router, conf.Internal.APIStopCh); err != nil {
+		tdns.Shutdowner(&conf, fmt.Sprintf("api server error: %v", err))
 	}
-	apiSrv := &http.Server{Addr: apiAddr, Handler: router}
-	go func() {
-		if err := apiSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			tdns.Shutdowner(&conf, fmt.Sprintf("api server error: %v", err))
-		}
-	}()
 
 	numtsigs, tsigSecrets := tdns.ParseTsigKeys(&conf.Keys)
 	if tdns.Globals.Debug {
@@ -57,27 +107,9 @@ func main() {
 	}
 
 	// Determine which servers to start based on config
-	// Default to ["notify"] if not specified
-	activeServers := viper.GetStringSlice("reporters.active")
-	if len(activeServers) == 0 {
-		activeServers = []string{"notify"} // Default to notify-only
-	}
+	startNotify, startErrorChannel := activeReporters(viper.GetStringSlice("reporters.active"))
 
 	var stopDNS func(context.Context) error
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Check if we should start notify server
-	startNotify := false
-	startErrorChannel := false
-	for _, srv := range activeServers {
-		if srv == "notify" {
-			startNotify = true
-		}
-		if srv == "errorchannel" {
-			startErrorChannel = true
-		}
-	}
 
 	// Start notify-only DNS server if configured
 	if startNotify {
@@ -99,10 +131,9 @@ func main() {
 		if errorChannelAddr == "" {
 			errorChannelAddr = ":53"
 		}
-		// Set the address for DnsEngine
-		conf.DnsEngine.Addresses = []string{errorChannelAddr}
-		if len(conf.DnsEngine.Transports) == 0 {
-			conf.DnsEngine.Transports = []string{"do53"} // Default to Do53
+		setErrorChannelListener(&conf, errorChannelAddr)
+		if err := registerErrorChannelHandler(); err != nil {
+			tdns.Shutdowner(&conf, fmt.Sprintf("error channel handler: %v", err))
 		}
 
 		// Start DnsEngine in a goroutine (it handles shutdown via context cancellation)
@@ -114,17 +145,13 @@ func main() {
 		}()
 	}
 
-	// Simple signal loop for graceful shutdown
-	sigch := make(chan os.Signal, 1)
-	signal.Notify(sigch, syscall.SIGINT, syscall.SIGTERM)
-	<-sigch
-
-	// Cancel context to signal DnsEngine to shutdown
-	cancel()
+	// Run until SIGINT or SIGTERM, or until the API's stop command. Either
+	// way ctx is cancelled, which stops the DNS engine, and MainLoop removes
+	// the admin socket before it returns.
+	conf.MainLoop(ctx, stop)
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()
-	_ = apiSrv.Shutdown(shutdownCtx)
 	if stopDNS != nil {
 		_ = stopDNS(shutdownCtx)
 	}

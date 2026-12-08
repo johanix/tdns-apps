@@ -25,9 +25,11 @@ keys:
         algorithm:      hmac-sha256
         secret:         jkYMg8gccGs1upIgE+tLGAyquXDZyuc06YuFUPoM6Ac=
 
+# The management API: TLS 1.3, clients by certificate pin in the access
+# file (tdns-reporter-access.yaml next to this one), and the local admin
+# socket. tdns v2 has no API key.
 apiserver:
    addresses:     	[ 127.0.0.1:8991 ]
-   apikey:         	winter-is-coming-santa-stuck-in-chimney
    certfile:		   /etc/tdns/certs/localhost..crt
    keyfile:		      /etc/tdns/certs/localhost..key
 
