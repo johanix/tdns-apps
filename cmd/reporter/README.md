@@ -24,9 +24,11 @@ Configuration (tdns v2)
 
 The error channel ("errorchannel" in reporters.active) listens on
 reporters.errorchannel.listen, over Do53 unless listeners.transports names
-other transports. A config written for the v1 library may have set
-dnsengine.transports, dnsengine.certfile or dnsengine.keyfile: v2 does not
-read the dnsengine: block, so move those settings to listeners:.
+other transports. v2 refuses a config that still has a dnsengine: block,
+and the reporter does not start. A config written for the v1 library may
+have set dnsengine.transports, dnsengine.certfile or dnsengine.keyfile:
+move those settings to listeners: and remove the block. The address stays
+in reporters.errorchannel.listen.
 
 The management API is served on apiserver.addresses over TLS 1.3, with
 clients by certificate pin in the access file, and on the local admin
