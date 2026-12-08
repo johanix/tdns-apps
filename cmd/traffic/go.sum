@@ -17,8 +17,8 @@ github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
 github.com/johanix/dns v1.1.72-johanix.6 h1:dYD2DfbdNgO+KHloI9uwYfRIL1nNMkAH04t4Mf5jFz0=
 github.com/johanix/dns v1.1.72-johanix.6/go.mod h1:hBcNfObhP6OL8tg/LRRiRxqToCk64JmTahUFw2q39GM=
-github.com/johanix/tdns/v2/core v0.0.0-20261207204752-60f33fc8008f h1:HWxPHeQ65vGcHjz0ulujAWGBi2c9HOy3+2+wDi/t89Q=
-github.com/johanix/tdns/v2/core v0.0.0-20261207204752-60f33fc8008f/go.mod h1:JDloc16nrt2s98ZNUWlcI4FHd7U7bfESpIX/YZJby5M=
+github.com/johanix/tdns/v2/core v0.0.0-20261208165528-e0173ed37815 h1:J4sVhnfOwyFwsmaau3gxFFuqa3kD6Df13Iu4pFlWlSg=
+github.com/johanix/tdns/v2/core v0.0.0-20261208165528-e0173ed37815/go.mod h1:JDloc16nrt2s98ZNUWlcI4FHd7U7bfESpIX/YZJby5M=
 github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
 github.com/kr/pretty v0.3.1/go.mod h1:hoEshYVHaxMs3cyo3Yncou5ZscifuDolrwPKZanG3xk=
 github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=

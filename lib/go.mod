@@ -17,7 +17,7 @@ module github.com/johanix/tdns-apps/lib
 go 1.25.0
 
 require (
-	github.com/johanix/tdns/v2/core v0.0.0-20261207204752-60f33fc8008f
+	github.com/johanix/tdns/v2/core v0.0.0-20261208165528-e0173ed37815
 	github.com/miekg/dns v1.1.72
 	github.com/quic-go/quic-go v0.59.1
 	github.com/spf13/cobra v1.9.1
