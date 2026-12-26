@@ -1,0 +1,10 @@
+:root { color-scheme: light dark; --line: #8886; --error: light-dark(#b00020, #ff8a80); }
+body { margin: 0 auto; max-width: 70rem; padding: 1rem; font: 1rem/1.5 system-ui, sans-serif; }
+h1 { margin: 0 0 .5rem; font-size: 1.4rem; }
+form { display: flex; gap: .5rem; align-items: center; }
+label, input, pre, code { font-family: ui-monospace, Menlo, Consolas, monospace; }
+input { flex: 1; min-width: 0; padding: .5rem; font-size: 1rem; }
+button { padding: .5rem 1rem; font: inherit; }
+pre { overflow-x: auto; font-size: .85rem; line-height: 1.4; }
+#error { color: var(--error); }
+footer { margin-top: 2rem; border-top: 1px solid var(--line); font-size: .85rem; }
