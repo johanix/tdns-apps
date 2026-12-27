@@ -18,8 +18,8 @@ enum DomainName {
         return inet_pton(AF_INET, s, &v4) == 1 || inet_pton(AF_INET6, s, &v6) == 1
     }
 
-    /// The name as it is sent: IDNA for one that is not ASCII. nil if it is
-    /// not a domain name.
+    /// The name as it is sent, with its last dot: IDNA for one that is not
+    /// ASCII. nil if it is not a domain name.
     static func ascii(_ typed: String) -> String? {
         var s = typed
         if !s.allSatisfy(\.isASCII) {
@@ -33,8 +33,7 @@ enum DomainName {
         let labels = s.split(separator: ".", omittingEmptySubsequences: false)
         guard !s.isEmpty, s.utf8.count <= 253, labels.allSatisfy({ (1...63).contains($0.utf8.count) }),
               !s.contains("://"), !s.contains(where: \.isWhitespace), !"+@-".contains(s.first!) else { return nil }
-        // dog would take a lone label such as mx for a type.
-        return labels.count == 1 ? s + "." : s
+        return s + "."
     }
 }
 

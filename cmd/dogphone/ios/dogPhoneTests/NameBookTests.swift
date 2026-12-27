@@ -14,6 +14,8 @@ final class NameBookTests: XCTestCase {
         XCTAssertEqual(full(book, "foo"), ["foobar.example.net"])
         XCTAssertEqual(full(book, "barfoo.example.net"), [])
         XCTAssertEqual(full(book, ""), [])
+        XCTAssertEqual(full(book, "foobar.example.net."), [])
+        XCTAssertEqual(full(book, "new.example.net."), [])
         XCTAssertEqual(book.suggestions(for: "barfoo.").first?.completes, false)
     }
 

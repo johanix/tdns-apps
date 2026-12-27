@@ -71,7 +71,12 @@ final class AppModel {
         var response: Response
     }
 
-    var question = Question() { didSet { if question != oldValue { notice = nil } } }
+    var question = Question() {
+        didSet {
+            if question != oldValue { notice = nil }
+            if question.controls != oldValue.controls { settings.last = question.controls }
+        }
+    }
     var shown: Shown?
     var raw = false
     var sheet: Sheet?
@@ -88,6 +93,7 @@ final class AppModel {
     init() {
         settings = Storage.load(Settings.self, from: "settings.json") ?? Settings()
         memory = Storage.load(Memory.self, from: "memory.json") ?? Memory()
+        if let last = settings.last { question = last }
     }
 
     // MARK: the controls
@@ -129,7 +135,7 @@ final class AppModel {
         }
         if text.hasSuffix(" ") && !Self.isCommand(text + " ") {
             question.name = String(text.dropLast())
-            if let first = suggestions.first, first.completes { question.name = first.full }
+            if let first = suggestions.first, first.completes { question.name = first.full + "." }
         } else {
             question.name = text
         }
@@ -168,6 +174,14 @@ final class AppModel {
         }
     }
 
+    /// The types to choose from without the list of all: what the name asks for
+    /// first.
+    var likelyTypes: [String] {
+        let usual = ["A", "AAAA", "NS", "SOA", "MX", "TXT", "HTTPS", "SVCB", "DS", "DNSKEY"]
+        guard let first = typeSuggested(by: question.name) else { return usual }
+        return [first] + usual.filter { $0 != first }
+    }
+
     func choose(type: String) {
         question.type = type
         typeWasSuggested = false
@@ -203,6 +217,7 @@ final class AppModel {
         reading?.cancel()
         if !readCommand() { return }
         question.name = question.name.trimmingCharacters(in: .whitespaces)
+        if !question.name.isEmpty && !question.name.hasSuffix(".") && !DomainName.isAddress(question.name) { question.name += "." }
         if let problem = question.problem, problem.blocks { return }
         let asked = question
         let secret = asked.server.flatMap { $0.tsigName.isEmpty ? nil : Keychain.secret(for: $0.id) }
@@ -233,7 +248,7 @@ final class AppModel {
     }
 
     func ask(about name: String, type: String = "A") {
-        question.name = name.hasSuffix(".") && name.count > 1 ? String(name.dropLast()) : name
+        question.name = name
         question.type = type
         typeWasSuggested = false
         ask()

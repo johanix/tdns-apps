@@ -12,6 +12,9 @@ struct Settings: Codable, Equatable {
     ]
     var chips: [Chip] = [.dnssec, .privacy, .chase, .noRecursion, .oots]
     var privateMode = false
+    /// What the main screen was set to. iOS ends an app it has not shown for a
+    /// while, and the next start goes on from here.
+    var last: Question?
 }
 
 /// What the app has learned. It stays on the phone, out of the backups.

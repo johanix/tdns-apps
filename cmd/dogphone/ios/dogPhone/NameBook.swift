@@ -51,6 +51,8 @@ struct NameBook: Codable, Equatable {
         else { return [] }
         var starts = [text.startIndex]
         for i in text.indices where text[i] == "." { starts.append(text.index(after: i)) }
+        // A dot after a name that is known, or in a zone that is, ends it.
+        if text.hasSuffix("."), starts.contains(where: { s in entries.contains { $0.name == Self.plain(String(text[s...])) } }) { return [] }
         var found: [Suggestion] = []
         for start in starts {
             let part = text[start...]

@@ -100,6 +100,11 @@ struct Problem: Equatable {
 }
 
 extension Question {
+    /// The controls of the main screen, without the name and its type.
+    var controls: Question {
+        Question(server: server, transport: transport, flags: flags, privacy: privacy, chase: chase, direct: direct)
+    }
+
     /// Whether the server is first asked for its transports and their ports.
     /// Dog does not do that with a chase, a pin or a TLSA record.
     var discovers: Bool {

@@ -77,6 +77,7 @@ struct Dock: View {
             transports
             chips
             if typing { suggestions }
+            types
             entry
             command
         }
@@ -138,7 +139,7 @@ struct Dock: View {
             HStack(spacing: 6) {
                 let found = model.suggestions
                 ForEach(found) { s in
-                    ChipButton(title: s.tail, on: false, mono: true) { model.take(s.full) }
+                    ChipButton(title: s.tail, on: false, mono: true) { model.take(s.full + ".") }
                 }
                 if found.isEmpty {
                     ForEach(["_dns.", "_dmarc.", "_443._tcp.", "www."].filter { !model.question.name.hasPrefix($0) }, id: \.self) { p in
@@ -151,45 +152,36 @@ struct Dock: View {
         .scrollIndicators(.hidden)
     }
 
-    private var entry: some View {
-        HStack(spacing: 8) {
-            Button { model.sheet = .types } label: {
-                Text(model.question.type)
-                    .font(.subheadline.monospaced().weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .frame(minWidth: 58, minHeight: 48)
-                    .background(.quaternary, in: .rect(cornerRadius: 11))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Record type \(model.question.type)")
-
-            TextField("name or address", text: $text)
-                // The model may change what was typed. A field keeps its own
-                // text while it reports a key, so the change comes after.
-                .onChange(of: text) {
-                    if text != model.question.name { model.typed(text) }
-                    if text != model.question.name { text = model.question.name }
-                }
-                .onChange(of: model.question.name, initial: true) { text = model.question.name }
-                .font(nameFont)
-                .focused($typing)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.webSearch)
-                .submitLabel(.go)
-                // Once the field is done with the key: the name may change. The
-                // last character may not have been reported yet.
-                .onSubmit {
-                    Task {
-                        if text != model.question.name { model.typed(text) }
-                        model.ask()
+    private var types: some View {
+        HStack(spacing: 6) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(model.likelyTypes, id: \.self) { type in
+                        ChipButton(title: type, on: model.question.type == type, mono: true) { model.choose(type: type) }
                     }
                 }
-                .background(alignment: .leading) { ghost }
-                .overlay(alignment: .trailing) { clear }
-                .padding(.horizontal, 10)
-                .frame(height: 48)
-                .overlay { RoundedRectangle(cornerRadius: 11).stroke(.tint, lineWidth: 1.5) }
+            }
+            .scrollIndicators(.hidden)
+            ChipButton(title: "Other", on: !model.likelyTypes.contains(model.question.type)) { model.sheet = .types }
+                .accessibilityLabel("Other record types")
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private var entry: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                field
+                clear
+                Text(model.question.type)
+                    .font(.subheadline.monospaced().weight(.semibold))
+                    .foregroundStyle(.tint)
+                    .fixedSize()
+                    .accessibilityLabel("Record type \(model.question.type)")
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 48)
+            .overlay { RoundedRectangle(cornerRadius: 11).stroke(.tint, lineWidth: 1.5) }
 
             Button { model.running ? model.stop() : submit() } label: {
                 Text(model.running ? "Stop" : "Ask")
@@ -203,12 +195,38 @@ struct Dock: View {
         .padding(.horizontal, 12)
     }
 
+    private var field: some View {
+        TextField("name or address", text: $text)
+            // The model may change what was typed. A field keeps its own
+            // text while it reports a key, so the change comes after.
+            .onChange(of: text) {
+                if text != model.question.name { model.typed(text) }
+                if text != model.question.name { text = model.question.name }
+            }
+            .onChange(of: model.question.name, initial: true) { text = model.question.name }
+            .font(nameFont)
+            .focused($typing)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .keyboardType(.webSearch)
+            .submitLabel(.go)
+            // Once the field is done with the key: the name may change. The
+            // last character may not have been reported yet.
+            .onSubmit {
+                Task {
+                    if text != model.question.name { model.typed(text) }
+                    model.ask()
+                }
+            }
+            .background(alignment: .leading) { ghost }
+    }
+
     private let nameFont = Font.system(size: 16, weight: .medium, design: .monospaced)
 
     /// The suggestion, after the typed text. A long name scrolls in the field,
     /// and the two would not line up.
     @ViewBuilder private var ghost: some View {
-        if typing && model.question.name.count + model.ghost.count <= 20 && !model.ghost.isEmpty {
+        if typing && model.question.name.count + model.ghost.count + model.question.type.count <= 22 && !model.ghost.isEmpty {
             (Text(model.question.name).foregroundStyle(.clear) + Text(model.ghost).foregroundStyle(.secondary))
                 .font(nameFont)
                 .lineLimit(1)
