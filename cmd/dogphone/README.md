@@ -13,13 +13,18 @@ It has two halves:
 
 ## Building
 
-Needs a Mac with Xcode 16 or later (Xcode 26 was used) and Go. The
-commands are for this directory. Build the library first, and again
-whenever the Go code or the tdns version in `go.mod` changes:
+Needs a Mac with Xcode 16 or later (Xcode 26 was used), Go and `cmake`.
+The commands are for this directory. Build the library first, and again
+whenever the Go code or a version in `go.mod` changes:
 
 ```bash
 make
 ```
+
+The first time, this also downloads and builds liboqs, for the
+post-quantum algorithms that are not written in Go. The script that does
+it comes with the `dnssec-algorithms` version in `go.mod`, and `make`
+runs it again when that version changes.
 
 Then open `ios/dogPhone.xcodeproj` and run the scheme `dogPhone`. For a phone, choose your team under Signing & Capabilities;
 none is set in the project. The simulator needs a Mac with Apple
@@ -27,7 +32,9 @@ silicon, since the library is built for arm64 only.
 
 ## Tests
 
-`make test` runs the library's tests; they too need macOS. The app's own
+`make test` runs the library's tests; they too need macOS, and a liboqs
+for it, which is built the first time. (A plain `go test` or `go build`
+does not find liboqs.) The app's own
 tests run in Xcode, or with:
 
 ```bash
@@ -45,6 +52,6 @@ adds nothing to them. TSIG secrets are in the Keychain.
 - Zone transfers (AXFR and IXFR).
 - Certificates from files: `+cafile`, `+cert` and `+key`. Servers are
   verified by pin, by TLSA, or by discovery (Auto).
-- Validate with the post-quantum algorithms that need a C library. They
-  are shown by name. ML-DSA and SLH-DSA-SHA2-128s are linked in.
+- Validate SQIsign and QR-UOV signatures. The two are shown by name.
+  The other post-quantum algorithms tdns knows are linked in.
 - An iPad layout.

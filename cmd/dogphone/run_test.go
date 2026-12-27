@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -151,10 +152,40 @@ func TestPickResolver(t *testing.T) {
 
 // The app can check the algorithms written in Go, and has names for the others.
 func TestAlgorithms(t *testing.T) {
-	for name, want := range map[string]bool{"MLDSA44": true, "MLDSA65": true, "MLDSA87": true, "SLHDSA128S": true, "FALCON512": false} {
+	for name, want := range map[string]bool{"MLDSA44": true, "MLDSA65": true, "MLDSA87": true, "SLHDSA128S": true, "FALCON512": true, "SQISIGN1": false} {
 		n, known := algorithms.AlgorithmNumber(name)
 		if _, linked := algorithms.CapsReal(n); !known || linked != want {
 			t.Errorf("%s: known %v, linked %v; want it known, linked %v", name, known, linked, want)
+		}
+	}
+}
+
+// TestSignatures verifies a signature of each linked algorithm. They were made
+// with another liboqs than the one linked here: 0.14.0.
+func TestSignatures(t *testing.T) {
+	b, err := os.ReadFile("testdata/signatures.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signed map[string]struct{ Key, Sig, RR string }
+	if err := json.Unmarshal(b, &signed); err != nil {
+		t.Fatal(err)
+	}
+	for name := range linked {
+		s := signed[name]
+		key, err1 := dns.NewRR(s.Key)
+		sig, err2 := dns.NewRR(s.Sig)
+		rr, err3 := dns.NewRR(s.RR)
+		if key == nil || sig == nil || rr == nil {
+			t.Errorf("%s: cannot read the test data: %v %v %v", name, err1, err2, err3)
+			continue
+		}
+		if err := sig.(*dns.RRSIG).Verify(key.(*dns.DNSKEY), []dns.RR{rr}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		rr.(*dns.A).A = net.IPv4(192, 0, 2, 2)
+		if sig.(*dns.RRSIG).Verify(key.(*dns.DNSKEY), []dns.RR{rr}) == nil {
+			t.Errorf("%s: the signature is accepted for other data", name)
 		}
 	}
 }
