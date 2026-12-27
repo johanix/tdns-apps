@@ -128,7 +128,9 @@ final class AppModel {
             if pasted {
                 reading = Task {
                     try? await Task.sleep(for: .milliseconds(400))
-                    if !Task.isCancelled { _ = readCommand() }
+                    if !Task.isCancelled && readCommand() && !Self.isCommand(question.name) && question.problem == nil {
+                        notice = "The server, type and options are set from the command."
+                    }
                 }
             }
             return

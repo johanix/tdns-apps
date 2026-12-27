@@ -67,6 +67,8 @@ struct Server: Codable, Hashable, Identifiable {
     var tsigAlgorithm = "hmac-sha256"
 
     var checksCertificate: Bool { !pins.isEmpty || tlsa }
+    /// The TLSA record is at the server's name, which an address does not give.
+    var lacksNameForTLSA: Bool { tlsa && DomainName.isAddress(address) }
     var title: String { name.isEmpty ? address : name }
 }
 
@@ -123,6 +125,10 @@ extension Question {
             return Problem(text: "Chase can’t be combined with Auto.", fix: .dot, blocks: true)
         }
         if let server, server.checksCertificate {
+            if server.lacksNameForTLSA {
+                return Problem(text: "The TLSA record is at the server’s name. Edit \(server.title), and set its address to the name.",
+                               fix: nil, blocks: true)
+            }
             if transport == .auto {
                 return Problem(text: "Auto can’t check this server’s pin or TLSA record.", fix: .dot, blocks: true)
             }

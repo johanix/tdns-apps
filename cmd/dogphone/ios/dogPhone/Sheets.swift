@@ -270,7 +270,7 @@ struct ServerEditor: View {
     var body: some View {
         Form {
             Section {
-                TextField("Name", text: $server.name)
+                plain("Label, for you", $server.name)
                 plain("Address or host name", $server.address)
                 TextField("Port, if not the standard one", text: $server.port).keyboardType(.numberPad)
                 plain("DoH path, if not /dns-query", $server.path)
@@ -295,6 +295,12 @@ struct ServerEditor: View {
                 Button(fetching == nil ? "Get the pin from the server" : "Asking the server") { getPin() }
                     .disabled(server.address.isEmpty || fetching != nil)
                 Toggle("Check against its TLSA record", isOn: $server.tlsa)
+                if server.lacksNameForTLSA {
+                    Text("The TLSA record is at the server’s name, so the address has to be the name.").font(.footnote).foregroundStyle(.red)
+                    if server.name.contains("."), !DomainName.isAddress(server.name), DomainName.ascii(server.name) != nil {
+                        Button("Use \(server.name) as the address") { server.address = server.name }
+                    }
+                }
             } header: {
                 Text("Certificate")
             } footer: {
@@ -338,6 +344,8 @@ struct ServerEditor: View {
         server.address = server.address.trimmingCharacters(in: .whitespaces)
         if !DomainName.isAddress(server.address) && DomainName.ascii(server.address) == nil {
             problem = "\(server.address) is not an address or a host name."
+        } else if server.lacksNameForTLSA {
+            problem = "TLSA needs the server’s name as its address."
         } else if !server.port.isEmpty && UInt16(server.port) == nil {
             problem = "\(server.port) is not a port."
         } else if !server.tsigName.isEmpty && Data(base64Encoded: secret)?.isEmpty != false {

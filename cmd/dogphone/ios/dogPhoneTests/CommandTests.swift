@@ -105,6 +105,10 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(q.problem?.blocks, false)
         q.transport = .dot
         XCTAssertNil(q.problem)
+        q.server = Server(name: "dns.example", address: "192.0.2.53", tlsa: true)
+        XCTAssertEqual(q.problem?.blocks, true)
+        q.server?.address = "dns.example"
+        XCTAssertNil(q.problem)
         q.server = Server(address: "192.0.2.53", pins: ["AAAA"])
         XCTAssertNil(q.problem)
         q.transport = .udp
