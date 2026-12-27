@@ -70,6 +70,7 @@ struct Server: Codable, Hashable, Identifiable {
     /// The TLSA record is at the server's name, which an address does not give.
     var lacksNameForTLSA: Bool { tlsa && DomainName.isAddress(address) }
     var title: String { name.isEmpty ? address : name }
+    var place: String { address + (port.isEmpty ? "" : " port " + port) }
 }
 
 /// Everything the controls say: one dog command.

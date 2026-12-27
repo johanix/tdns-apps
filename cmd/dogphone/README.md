@@ -1,6 +1,7 @@
 # dogPhone
 
-`dog` for the iPhone. The controls choose what `dog`'s command line
+`dog` for the iPhone and the iPad, where the servers and the history are
+in a sidebar. The controls choose what `dog`'s command line
 chooses: server, transport, record type and options. The command they
 amount to is always shown, and can be copied. A `dog` or `dig` command
 pasted into the name field sets the controls.
@@ -54,4 +55,3 @@ adds nothing to them. TSIG secrets are in the Keychain.
   verified by pin, by TLSA, or by discovery.
 - Validate SQIsign and QR-UOV signatures. The two are shown by name.
   The other post-quantum algorithms tdns knows are linked in.
-- An iPad layout.
