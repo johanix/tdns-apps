@@ -209,8 +209,8 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = dogPhone;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "dogPhone sends DNS queries to the servers you choose, also those on your own network.";
+				INFOPLIST_KEY_CFBundleDisplayName = dog;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "dog sends DNS queries to the servers you choose, also those on your own network.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -229,8 +229,8 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = dogPhone;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "dogPhone sends DNS queries to the servers you choose, also those on your own network.";
+				INFOPLIST_KEY_CFBundleDisplayName = dog;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "dog sends DNS queries to the servers you choose, also those on your own network.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
