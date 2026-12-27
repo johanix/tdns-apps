@@ -2,6 +2,9 @@
 
 import SwiftUI
 
+/// On an iPad the text and the controls do not get wider than this.
+private let widest: CGFloat = 700
+
 /// The answer on top, the controls under the thumb.
 struct MainView: View {
     @Environment(AppModel.self) private var model
@@ -10,8 +13,9 @@ struct MainView: View {
         @Bindable var model = model
         ScrollView {
             ResultView()
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: widest, alignment: .leading)
                 .padding(16)
+                .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
         .defaultScrollAnchor(.top)
@@ -56,6 +60,8 @@ struct TopBar: View {
         }
         .font(.subheadline.weight(.semibold))
         .padding(.horizontal, 16).padding(.vertical, 6)
+        .frame(maxWidth: widest + 32)
+        .frame(maxWidth: .infinity)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
     }
@@ -82,6 +88,8 @@ struct Dock: View {
             command
         }
         .padding(.vertical, 10)
+        .frame(maxWidth: widest + 32)
+        .frame(maxWidth: .infinity)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
         .onAppear { if model.shown == nil { typing = true } }

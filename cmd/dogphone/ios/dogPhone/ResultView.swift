@@ -19,7 +19,7 @@ struct ResultView: View {
             if let shown = model.shown {
                 content(shown.response, shown.question).opacity(model.running ? 0.45 : 1)
             } else if !model.running {
-                Text("Ask for a name below. The names you ask about are remembered on this phone and complete the next ones.")
+                Text("Ask for a name below. The names you ask about are remembered on this device and complete the next ones.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -389,7 +389,6 @@ struct DiscoveryView: View {
         if let name = e.name { parts.append(name) }
         if let http = e.http, !http.isEmpty { parts.append(http.joined(separator: "+")) }
         if let verdict = e.verdict { parts.append(verdict) }
-        parts.append("share \(e.percent)%")
         if let note = e.note { parts.append(note) }
         return parts.joined(separator: " · ")
     }

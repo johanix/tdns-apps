@@ -170,7 +170,7 @@ struct HistorySheet: View {
                     Toggle("Private mode", isOn: $model.settings.privateMode)
                     Button("Forget everything", role: .destructive) { confirming = true }
                 } footer: {
-                    Text("History and learned names stay on this phone, and are not in its backups. In private mode nothing is added to them.")
+                    Text("History and learned names stay on this device, and are not in its backups. In private mode nothing is added to them.")
                 }
             }
             .overlay {

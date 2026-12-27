@@ -222,7 +222,7 @@ final class AppModel {
         let asked = question
         let secret = asked.server.flatMap { $0.tsigName.isEmpty ? nil : Keychain.secret(for: $0.id) }
         if let server = asked.server, !server.tsigName.isEmpty, secret == nil {
-            notice = "The TSIG secret of \(server.title) is not on this phone. Edit the server to enter it."
+            notice = "The TSIG secret of \(server.title) is not on this device. Edit the server to enter it."
             return
         }
         guard let (request, _) = asked.command(tsigSecret: secret) else {

@@ -81,7 +81,6 @@ struct Response: Decodable, Equatable {
         var name, path: String?
         var http: [String]?
         var verdict, pin, note: String?
-        var percent: Int
     }
 }
 

@@ -132,7 +132,7 @@ extension Question {
             }
         }
         if privacy == .strict && transport.isPlain {
-            return Problem(text: "Strict privacy, but this phone’s own question goes out in cleartext.",
+            return Problem(text: "Strict privacy, but this device’s own question goes out in cleartext.",
                            fix: .dot, blocks: false)
         }
         return nil
