@@ -2,25 +2,24 @@
 
 import SwiftUI
 
-/// On an iPad the text and the controls do not get wider than this.
-private let widest: CGFloat = 700
+/// The text and the controls do not get wider than this.
+private let widest: CGFloat = 900
 
-/// The answer on top, the controls under the thumb.
+/// One column on an iPhone and in a narrow window. Where there is room, the
+/// servers and the history are in a sidebar.
 struct MainView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var width
 
     var body: some View {
         @Bindable var model = model
-        ScrollView {
-            ResultView()
-                .frame(maxWidth: widest, alignment: .leading)
-                .padding(16)
-                .frame(maxWidth: .infinity)
+        Group {
+            if width == .regular {
+                NavigationSplitView { Sidebar() } detail: { AskView().modifier(AnswerBar()) }
+            } else {
+                AskView().safeAreaInset(edge: .top, spacing: 0) { TopBar() }
+            }
         }
-        .scrollDismissesKeyboard(.interactively)
-        .defaultScrollAnchor(.top)
-        .safeAreaInset(edge: .top, spacing: 0) { TopBar() }
-        .safeAreaInset(edge: .bottom, spacing: 0) { Dock() }
         .environment(\.openURL, OpenURLAction { url in
             guard url.scheme == lookupScheme, let name = url.path().removingPercentEncoding else { return .systemAction }
             model.ask(about: name)
@@ -37,6 +36,60 @@ struct MainView: View {
     }
 }
 
+/// The answer on top, the controls under the thumb.
+struct AskView: View {
+    var body: some View {
+        ScrollView {
+            ResultView()
+                .frame(maxWidth: widest, alignment: .leading)
+                .padding(16)
+                .frame(maxWidth: .infinity)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .defaultScrollAnchor(.top)
+        .safeAreaInset(edge: .bottom, spacing: 0) { Dock() }
+    }
+}
+
+struct Sidebar: View {
+    @State private var editing: Server?
+
+    var body: some View {
+        List {
+            ServerSections(editing: $editing)
+            HistorySections()
+        }
+        .navigationTitle("dog")
+        .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 400)
+        .sheet(item: $editing) { server in
+            NavigationStack { ServerEditor(server: server, cancels: true) }
+        }
+    }
+}
+
+/// The bar beside the sidebar, which may be hidden: the server is there too.
+struct AnswerBar: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 1) {
+                        Text(model.question.server?.title ?? "System resolver").font(.subheadline.weight(.semibold))
+                        Text(model.question.server?.place ?? "from this network")
+                            .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button(model.raw ? "Cards" : "Raw") { model.raw.toggle() }
+                }
+            }
+    }
+}
+
 struct TopBar: View {
     @Environment(AppModel.self) private var model
 
@@ -45,7 +98,7 @@ struct TopBar: View {
             Button { model.sheet = .servers } label: {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.question.server?.title ?? "System resolver").font(.subheadline.weight(.semibold))
-                    Text(model.question.server.map(detail) ?? "from this network")
+                    Text(model.question.server?.place ?? "from this network")
                         .font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
@@ -64,10 +117,6 @@ struct TopBar: View {
         .frame(maxWidth: .infinity)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
-    }
-
-    private func detail(_ s: Server) -> String {
-        s.address + (s.port.isEmpty ? "" : " port " + s.port)
     }
 }
 

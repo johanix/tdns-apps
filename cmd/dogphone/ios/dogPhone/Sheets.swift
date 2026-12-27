@@ -134,96 +134,109 @@ struct OptionsSheet: View {
 }
 
 struct HistorySheet: View {
-    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List { HistorySections { dismiss() } }
+                .navigationTitle("History")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { dismiss() } }
+        }
+    }
+}
+
+/// The questions asked and the names learned, in a list.
+struct HistorySections: View {
+    @Environment(AppModel.self) private var model
     @State private var confirming = false
+    var chosen: () -> Void = {}
 
     var body: some View {
         @Bindable var model = model
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(model.memory.history) { asked in
-                        Button {
-                            model.load(asked)
-                            dismiss()
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(asked.question.name.isEmpty ? "Transports" : "\(asked.question.name)  \(asked.question.type)")
-                                    .font(.subheadline.monospaced().weight(.medium)).foregroundStyle(.primary)
-                                Text(asked.question.command()?.line ?? "").font(.caption.monospaced()).foregroundStyle(.secondary)
-                                Text(asked.date, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
-                            }
-                            .lineLimit(2)
-                        }
-                        .foregroundStyle(.primary)
-                        .swipeActions { Button("Forget", role: .destructive) { model.forget(asked) } }
+        Section("History") {
+            ForEach(model.memory.history) { asked in
+                Button {
+                    model.load(asked)
+                    chosen()
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(asked.question.name.isEmpty ? "Transports" : "\(asked.question.name)  \(asked.question.type)")
+                            .font(.subheadline.monospaced().weight(.medium)).foregroundStyle(.primary)
+                        Text(asked.question.command()?.line ?? "").font(.caption.monospaced()).foregroundStyle(.secondary)
+                        Text(asked.date, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
                     }
+                    .lineLimit(2)
                 }
-                Section("Learned domains") {
-                    ForEach(model.memory.names.zones, id: \.self) { zone in
-                        Text(zone).font(.subheadline.monospaced())
-                            .swipeActions { Button("Forget", role: .destructive) { model.forget(zone: zone) } }
-                    }
-                }
-                Section {
-                    Toggle("Private mode", isOn: $model.settings.privateMode)
-                    Button("Forget everything", role: .destructive) { confirming = true }
-                } footer: {
-                    Text("History and learned names stay on this device, and are not in its backups. In private mode nothing is added to them.")
+                .foregroundStyle(.primary)
+                .swipeActions { Button("Forget", role: .destructive) { model.forget(asked) } }
+            }
+            if model.memory.history.isEmpty { Text("Nothing asked yet").foregroundStyle(.secondary) }
+        }
+        if !model.memory.names.zones.isEmpty {
+            Section("Learned domains") {
+                ForEach(model.memory.names.zones, id: \.self) { zone in
+                    Text(zone).font(.subheadline.monospaced())
+                        .swipeActions { Button("Forget", role: .destructive) { model.forget(zone: zone) } }
                 }
             }
-            .overlay {
-                if model.memory.history.isEmpty && model.memory.names.zones.isEmpty {
-                    Text("Nothing asked yet").foregroundStyle(.secondary).padding(.bottom, 200)
+        }
+        Section {
+            Toggle("Private mode", isOn: $model.settings.privateMode)
+            Button("Forget everything", role: .destructive) { confirming = true }
+                .confirmationDialog("Forget the history and all learned names?", isPresented: $confirming, titleVisibility: .visible) {
+                    Button("Forget everything", role: .destructive) { model.forgetEverything() }
                 }
-            }
-            .confirmationDialog("Forget the history and all learned names?", isPresented: $confirming, titleVisibility: .visible) {
-                Button("Forget everything", role: .destructive) { model.forgetEverything() }
-            }
-            .navigationTitle("History")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
+        } footer: {
+            Text("History and learned names stay on this device, and are not in its backups. In private mode nothing is added to them.")
         }
     }
 }
 
 struct ServersSheet: View {
-    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var editing: Server?
-    @State private var resolvers: [String] = []
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    row("System resolver", resolvers.isEmpty ? "from this network" : resolvers.joined(separator: ", "), nil)
-                }
-                Section {
-                    ForEach(model.settings.servers) { server in
-                        row(server.title, detail(server), server)
-                            .swipeActions {
-                                Button("Delete", role: .destructive) { model.remove(server) }
-                                Button("Edit") { editing = server }
-                            }
+            List { ServerSections(editing: $editing) { dismiss() } }
+                .navigationTitle("Ask which server?")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { dismiss() } }
+                .navigationDestination(item: $editing) { ServerEditor(server: $0) }
+        }
+    }
+}
+
+/// The servers to choose from, in a list.
+struct ServerSections: View {
+    @Environment(AppModel.self) private var model
+    @Binding var editing: Server?
+    var chosen: () -> Void = {}
+    @State private var resolvers: [String] = []
+
+    var body: some View {
+        Section {
+            row("System resolver", resolvers.isEmpty ? "from this network" : resolvers.joined(separator: ", "), nil)
+                .onAppear { resolvers = Dog.systemResolvers() }
+        }
+        Section("Servers") {
+            ForEach(model.settings.servers) { server in
+                row(server.title, detail(server), server)
+                    .swipeActions {
+                        Button("Delete", role: .destructive) { model.remove(server) }
+                        Button("Edit") { editing = server }
                     }
-                    if let server = model.question.server, !model.settings.servers.contains(where: { $0.id == server.id }) {
-                        row(server.title, detail(server) + " · not saved", server)
-                    }
-                    Button("Add a server") { editing = Server() }
-                }
             }
-            .navigationTitle("Ask which server?")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() } }
-            .navigationDestination(item: $editing) { ServerEditor(server: $0) }
-            .onAppear { resolvers = Dog.systemResolvers() }
+            if let server = model.question.server, !model.settings.servers.contains(where: { $0.id == server.id }) {
+                row(server.title, detail(server) + " · not saved", server)
+            }
+            Button("Add a server") { editing = Server() }
         }
     }
 
     private func detail(_ s: Server) -> String {
-        var parts = [s.address + (s.port.isEmpty ? "" : " port " + s.port)]
+        var parts = [s.place]
         if !s.pins.isEmpty { parts.append("pinned") }
         if s.tlsa { parts.append("TLSA") }
         if !s.tsigName.isEmpty { parts.append("TSIG") }
@@ -235,7 +248,7 @@ struct ServersSheet: View {
             Button {
                 model.question.server = server
                 model.question.direct = nil
-                dismiss()
+                chosen()
             } label: {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -261,6 +274,8 @@ struct ServerEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State var server: Server
+    /// In a sheet of its own there is no way back but this.
+    var cancels = false
     @State private var secret = ""
     @State private var fetched: String?
     @State private var problem: String?
@@ -317,7 +332,10 @@ struct ServerEditor: View {
         }
         .navigationTitle(server.title.isEmpty ? "New server" : server.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("Save") { save() }.disabled(server.address.isEmpty) }
+        .toolbar {
+            if cancels { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(server.address.isEmpty) }
+        }
         .onAppear { secret = Keychain.secret(for: server.id) ?? "" }
         .onDisappear { fetching?.cancel() }
     }
