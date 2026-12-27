@@ -4,17 +4,17 @@ go 1.27
 
 require (
 	github.com/johanix/dnssec-algorithms v0.0.0-20261227080333-5d154198d00e
-	github.com/johanix/tdns/v2 v2.0.0-20261226230001-24878ea9b8e7
-	github.com/johanix/tdns/v2/algorithms v0.0.0-20261226230001-24878ea9b8e7
+	github.com/johanix/tdns/v2 v2.0.0-20261227083935-601809d24624
+	github.com/johanix/tdns/v2/algorithms v0.0.0-20261227083935-601809d24624
 	github.com/miekg/dns v1.1.70
 )
 
 require (
 	github.com/cloudflare/circl v1.6.3 // indirect
-	github.com/johanix/tdns/v2/cache v0.0.0-20261226230001-24878ea9b8e7 // indirect
-	github.com/johanix/tdns/v2/core v0.0.0-20261226230001-24878ea9b8e7 // indirect
-	github.com/johanix/tdns/v2/edns0 v0.0.0-20261226230001-24878ea9b8e7 // indirect
-	github.com/johanix/tdns/v2/imr v0.0.0-20261226230001-24878ea9b8e7 // indirect
+	github.com/johanix/tdns/v2/cache v0.0.0-20261227083935-601809d24624 // indirect
+	github.com/johanix/tdns/v2/core v0.0.0-20261227083935-601809d24624 // indirect
+	github.com/johanix/tdns/v2/edns0 v0.0.0-20261227083935-601809d24624 // indirect
+	github.com/johanix/tdns/v2/imr v0.0.0-20261227083935-601809d24624 // indirect
 	github.com/kr/text v0.2.0 // indirect
 	github.com/open-quantum-safe/liboqs-go v0.0.0-20260310140033-75451133b94a // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
