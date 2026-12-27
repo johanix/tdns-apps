@@ -67,8 +67,12 @@ extension Question {
             if type != "A" { rq.args.append(type) }
         }
 
-        if let option = transport.option { rq.args.append(option) }
-        if transport == .auto && ddrStrict { rq.args.append("+ddrstrict") }
+        if discovers && transport != .auto {
+            rq.args.append("+discover=" + transport.rawValue)
+        } else if let option = transport.option {
+            rq.args.append(option)
+        }
+        if discovers && ddrStrict { rq.args.append("+ddrstrict") }
         rq.args += Flag.allCases.filter(flags.contains).map(\.rawValue)
         switch privacy {
         case .off: break
@@ -108,6 +112,7 @@ extension Question {
         guard words.count > 1, ["dog", "dig"].contains(words.removeFirst().lowercased()) else { return nil }
         var q = Question()
         var ignored: [String] = [], server = Server(), typed = false
+        let asksFirst = line.lowercased().contains(" +discover=")
 
         while !words.isEmpty {
             let word = words.removeFirst(), lower = word.lowercased()
@@ -157,6 +162,8 @@ extension Question {
         } else if server != Server(id: server.id) {
             ignored.append("-p, +pin or +tlsa without a server")
         }
+        // A command that names a transport goes straight to it.
+        if q.discovers && q.transport != .auto && !asksFirst { q.direct = true }
         return (q, ignored)
     }
 
@@ -182,7 +189,10 @@ extension Question {
         case "+doh", "+https": if transport != .h3 { transport = .doh }
         case "+h3": transport = .h3
         case "+doq", "+quic": transport = .doq
-        case "+discover" where value.isEmpty: transport = .auto
+        case "+discover":
+            guard let found = value.isEmpty ? .auto : Transport(rawValue: value.lowercased()), found == .auto || !found.isPlain
+            else { return false }
+            transport = found
         case "+ddrstrict": ddrStrict = true
         case "+bufsize": bufsize = value
         case "+time", "+timeout": timeout = value

@@ -51,7 +51,7 @@ adds nothing to them. TSIG secrets are in the Keychain.
 
 - Zone transfers (AXFR and IXFR).
 - Certificates from files: `+cafile`, `+cert` and `+key`. Servers are
-  verified by pin, by TLSA, or by discovery (Auto).
+  verified by pin, by TLSA, or by discovery.
 - Validate SQIsign and QR-UOV signatures. The two are shown by name.
   The other post-quantum algorithms tdns knows are linked in.
 - An iPad layout.

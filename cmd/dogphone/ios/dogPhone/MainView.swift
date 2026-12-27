@@ -101,7 +101,7 @@ struct Dock: View {
         HStack(spacing: 0) {
             ForEach(Transport.allCases) { t in
                 let on = model.question.transport == t
-                Button { model.question.transport = t } label: {
+                Button { (model.question.transport, model.question.direct) = (t, nil) } label: {
                     Text(t.label)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(on ? (t.isPlain ? Color.primary : .green) : .secondary)

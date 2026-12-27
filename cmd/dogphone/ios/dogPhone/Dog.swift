@@ -16,8 +16,13 @@ struct Response: Decodable, Equatable {
 
     /// The warnings in the app's terms, where dog's name its options.
     var notes: [String] {
-        warnings.map {
-            $0.hasPrefix("WARNING: server certificate NOT verified; use")
+        // Without an answer there was no certificate to verify, and the lines
+        // with *** repeat the error.
+        let answered = answer != nil || chain != nil
+        return warnings.filter {
+            answered || !$0.hasPrefix("WARNING: server certificate") && !$0.hasPrefix("***")
+        }.map {
+            $0.hasPrefix("WARNING: server certificate NOT verified")
                 ? "Encrypted, but the server’s certificate was not verified. Save the server with a pin or TLSA to check it." : $0
         }
     }

@@ -108,7 +108,7 @@ struct OptionsSheet: View {
                     Picker("Opcode", selection: $model.question.opcode) {
                         ForEach(Opcode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
-                    Toggle("Auto uses verified endpoints only", isOn: $model.question.ddrStrict)
+                    Toggle("Discovery uses verified endpoints only", isOn: $model.question.ddrStrict)
                 }
             }
             .navigationTitle("All options")
@@ -234,6 +234,7 @@ struct ServersSheet: View {
         HStack {
             Button {
                 model.question.server = server
+                model.question.direct = nil
                 dismiss()
             } label: {
                 HStack {
@@ -274,7 +275,7 @@ struct ServerEditor: View {
                 TextField("Port, if not the standard one", text: $server.port).keyboardType(.numberPad)
                 plain("DoH path, if not /dns-query", $server.path)
             } footer: {
-                Text("A port given here is used for every transport.")
+                Text("The port is for UDP and TCP. For the others, the server is asked which ports it has them on; with a pin, TLSA, a path or Chase, this port is used.")
             }
             Section {
                 ForEach(server.pins, id: \.self) { Text($0).font(.caption.monospaced()) }

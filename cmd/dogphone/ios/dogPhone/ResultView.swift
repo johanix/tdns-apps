@@ -37,12 +37,17 @@ struct ResultView: View {
         } else {
             if let error = r.error {
                 Text(q.name.isEmpty ? "Error" : "\(q.name) \(q.type)").font(.headline.monospaced())
-                Notes(lines: [error], color: .red)
+                if q.transport != .auto && q.discovers && r.discovery != nil && r.answer == nil && error.hasPrefix("discovery found no usable") {
+                    Notes(lines: ["This server does not say that it has \(q.transport.label)."], color: .red)
+                    Button("Try \(q.transport.label) on port \(q.directPort) anyway") { model.askDirectly() }
+                } else {
+                    Notes(lines: [error], color: .red)
+                }
             }
             Notes(lines: r.notes, color: .orange)
-            if let d = r.discovery { DiscoveryView(discovery: d) }
             if let c = r.chain { ChainView(chain: c, question: q) }
             if let a = r.answer { AnswerView(answer: a, question: q) }
+            if let d = r.discovery { DiscoveryView(discovery: d) }
         }
     }
 }

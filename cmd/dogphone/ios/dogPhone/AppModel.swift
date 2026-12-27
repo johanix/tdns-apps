@@ -256,7 +256,14 @@ final class AppModel {
             question.server = server
         }
         question.transport = transport
+        question.direct = true
         if !question.name.isEmpty { ask() }
+    }
+
+    /// Asks again at the port, which the server did not say it has.
+    func askDirectly() {
+        question.direct = true
+        ask()
     }
 
     private func remember(_ asked: Question, _ response: Response) {
@@ -283,6 +290,7 @@ final class AppModel {
             settings.servers.append(server)
         }
         question.server = server
+        question.direct = nil
     }
 
     func remove(_ server: Server) {

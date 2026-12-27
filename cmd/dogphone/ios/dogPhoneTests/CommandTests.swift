@@ -14,8 +14,8 @@ final class CommandTests: XCTestCase {
 
     func testLines() {
         XCTAssertEqual(line { _ in }, "dog www.example.net")
-        XCTAssertEqual(line { $0.type = "MX"; $0.transport = .dot; $0.flags = [.oots, .dnssec] }, "dog www.example.net MX +dot +do +oots")
-        XCTAssertEqual(line { $0.privacy = .opportunistic; $0.transport = .h3 }, "dog www.example.net +h3 +pr=opportunistic")
+        XCTAssertEqual(line { $0.type = "MX"; $0.transport = .dot; $0.flags = [.oots, .dnssec] }, "dog www.example.net MX +discover=dot +do +oots")
+        XCTAssertEqual(line { $0.privacy = .opportunistic; $0.transport = .h3 }, "dog www.example.net +discover=h3 +pr=opportunistic")
         XCTAssertEqual(line { $0.chase = true }, "dog www.example.net +sigchase +algchase")
         XCTAssertEqual(line { $0.name = "192.0.2.1"; $0.type = "PTR" }, "dog -x 192.0.2.1")
         XCTAssertEqual(line { $0.name = "2001:db8::1"; $0.type = "TXT" }, "dog -x 2001:db8::1 TXT")
@@ -24,6 +24,25 @@ final class CommandTests: XCTestCase {
                        "dog @https://[2001:db8::53]:8443/me www.example.net +doh")
         XCTAssertEqual(line { $0.server = Server(address: "ns.example", port: "5353", path: "/me") }, "dog @ns.example www.example.net -p 5353")
         XCTAssertNil(line { $0.name = "" })
+    }
+
+    /// An encrypted transport is asked for, unless dog cannot or is told not to.
+    func testDiscovers() throws {
+        let plain = Server(address: "192.0.2.53", port: "5353")
+        XCTAssertEqual(line { $0.server = plain; $0.transport = .doq }, "dog @192.0.2.53 www.example.net +discover=doq -p 5353")
+        XCTAssertEqual(line { $0.server = plain; $0.transport = .doq; $0.direct = true }, "dog @192.0.2.53 www.example.net +doq -p 5353")
+        XCTAssertEqual(line { $0.transport = .dot; $0.chase = true }, "dog www.example.net +dot +sigchase +algchase")
+        XCTAssertEqual(line { $0.server = Server(address: "192.0.2.53", tlsa: true); $0.transport = .dot }, "dog @192.0.2.53 www.example.net +dot +tlsa")
+        for l in ["dog www.example.net +dot", "dog www.example.net +discover=h3", "dog www.example.net +discover"] {
+            let (q, ignored) = try XCTUnwrap(Question.parse(l, types: types, servers: []))
+            XCTAssertEqual(q.command()?.line, l)
+            XCTAssertEqual(ignored, [])
+        }
+    }
+
+    func testNoCertificateWithoutAnAnswer() {
+        let r = Response(warnings: ["WARNING: server certificate NOT verified; use +tlsa", "*** DoQ failed", "other"], error: "EOF")
+        XCTAssertEqual(r.notes, ["other"])
     }
 
     func testNames() {
@@ -51,7 +70,7 @@ final class CommandTests: XCTestCase {
             try XCTUnwrap(Question.parse(s, types: types, servers: [saved]))
         }
         var (q, ignored) = try parse("dog @192.0.2.53 _dns.example.com SVCB +doq +do +pr=opportunistic +nonsense")
-        XCTAssertEqual(q, Question(name: "_dns.example.com", type: "SVCB", server: saved, transport: .doq, flags: [.dnssec], privacy: .opportunistic))
+        XCTAssertEqual(q, Question(name: "_dns.example.com", type: "SVCB", server: saved, transport: .doq, flags: [.dnssec], privacy: .opportunistic, direct: true))
         XCTAssertEqual(ignored, ["+nonsense"])
 
         (q, ignored) = try parse("dig -x 2001:db8::1 -4 +time=3 +retry=2")

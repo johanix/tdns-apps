@@ -87,6 +87,9 @@ struct Question: Codable, Equatable {
     var tries = ""
     var errorAgent = ""
     var ddrStrict = false
+    /// The server is asked over the transport at once, at the port given or the
+    /// standard one, and not first asked where it has it. Nil for no.
+    var direct: Bool?
 }
 
 /// Why a question cannot be asked, or should be asked in another way.
@@ -97,6 +100,19 @@ struct Problem: Equatable {
 }
 
 extension Question {
+    /// Whether the server is first asked for its transports and their ports.
+    /// Dog does not do that with a chase, a pin or a TLSA record.
+    var discovers: Bool {
+        if transport == .auto { return true }
+        return !transport.isPlain && direct != true && !chase && server?.checksCertificate != true && server?.path.isEmpty != false
+    }
+
+    /// The port of the transport when the server is not asked for it.
+    var directPort: String {
+        if let port = server?.port, !port.isEmpty { return port }
+        return transport == .doh || transport == .h3 ? "443" : "853"
+    }
+
     var problem: Problem? {
         if transport == .auto && chase {
             return Problem(text: "Chase can’t be combined with Auto.", fix: .dot, blocks: true)
