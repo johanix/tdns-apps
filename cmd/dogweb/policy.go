@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -125,7 +126,8 @@ type guard struct {
 
 	mu        sync.Mutex
 	contacted []netip.Addr
-	refused   error // errSpecial or errBusy
+	refused   error  // errSpecial or errBusy
+	closed    uint16 // the first port refused for not being in ports
 }
 
 func (g *guard) check(a netip.AddrPort) error {
@@ -142,6 +144,9 @@ func (g *guard) check(a netip.AddrPort) error {
 		return errSpecial
 	}
 	if !slices.Contains(g.ports, a.Port()) {
+		if g.closed == 0 {
+			g.closed = a.Port()
+		}
 		return fmt.Errorf("port %d cannot be used here", a.Port())
 	}
 	if !slices.Contains(g.contacted, a.Addr()) && !g.servers.take(a.Addr(), time.Now()) {
@@ -181,6 +186,20 @@ func (g *guard) verdict(results []dog.Result) error {
 		}
 	}
 	return nil
+}
+
+// closedPort is the closed port that made the command fail with err, or 0.
+// Discovery whose own questions went to it is no error to dog, which says
+// that there was no answer.
+func (g *guard) closedPort(results []dog.Result, err error) uint16 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err != nil || slices.ContainsFunc(results, func(r dog.Result) bool {
+		return r.Discovery != nil && strings.HasSuffix(r.Discovery.Server, fmt.Sprintf(":%d", g.closed))
+	}) {
+		return g.closed
+	}
+	return 0
 }
 
 func (g *guard) addresses() []netip.Addr {

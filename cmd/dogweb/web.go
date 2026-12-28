@@ -212,6 +212,9 @@ func (s *server) run(ctx context.Context, client netip.Addr, cmd *dog.Command, r
 	case ctx.Err() != nil:
 		outcome = "cancelled"
 		resp.Cancelled = true
+	case g.closedPort(results, err) != 0:
+		outcome = "port refused"
+		resp.Error = fmt.Sprintf("port %d cannot be used here", g.closedPort(results, err))
 	case err != nil:
 		outcome = "error"
 		resp.Error = err.Error()
