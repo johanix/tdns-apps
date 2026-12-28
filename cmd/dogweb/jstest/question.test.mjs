@@ -75,6 +75,25 @@ test("another server does not get the pin of the one before", () => {
   deepEqual(q.options, [{ name: "+dnssec" }]);
 });
 
+test("a discovered transport is asked directly, and what was verified stays so", () => {
+  const use = (change, e) => {
+    const q = question(change);
+    Q.useEndpoint(q, { address: "192.0.2.53", http: undefined, ...e });
+    equal(Q.problem(q, rules), null);
+    return Q.command(q, rules, order);
+  };
+  const auto = { transport: "auto", server: "dns.example" };
+  equal(use(auto, { transport: "dot", port: 853, pin: "abc" }), "dog @192.0.2.53 www.example.net. +dot +pin=abc");
+  equal(use(auto, { transport: "doq", port: 8853 }), "dog @192.0.2.53:8853 www.example.net. +doq");
+  equal(use(auto, { transport: "udp", port: 53 }), "dog @192.0.2.53 www.example.net.");
+  equal(use(auto, { transport: "doh", port: 443, path: "/me", address: "2001:db8::53" }), "dog @https://[2001:db8::53]/me www.example.net. +doh");
+  equal(use(auto, { transport: "doh", port: 443, path: "/dns-query", http: ["h2", "h3"] }), "dog @192.0.2.53 www.example.net. +doh");
+  equal(use({ ...auto, transport: "h3" }, { transport: "doh", port: 443, path: "/dns-query", http: ["h2", "h3"] }), "dog @192.0.2.53 www.example.net. +h3");
+  // The pin is of this certificate, and not of the one before.
+  equal(use({ ...auto, set: ["+tlsa", "+dnssec"] }, { transport: "dot", port: 853, pin: "new" }), "dog @192.0.2.53 www.example.net. +dot +dnssec +pin=new");
+  equal(use({ transport: "dot", server: "192.0.2.53", set: ["+pin=old"] }, { transport: "dot", port: 853 }), "dog @192.0.2.53 www.example.net. +dot");
+});
+
 test("names", () => {
   for (const [typed, want] of [
     ["räksmörgås.se", "xn--rksmrgs-5wao1o.se."], ["räksmörgås.se.", "xn--rksmrgs-5wao1o.se."], ["example.net.", "example.net."],

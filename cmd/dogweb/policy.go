@@ -77,9 +77,9 @@ func checkCommand(c *dog.Command) (dog.Request, error) {
 	case c.Type == dns.TypeAXFR || c.Type == dns.TypeIXFR:
 		return dog.Request{}, errors.New("zone transfers cannot be made here")
 	case len(c.Queries) > 1:
-		return dog.Request{}, errors.New("ask for one name at a time")
+		return dog.Request{}, errors.New("query one name at a time")
 	case len(c.Queries) == 0 && !given["+showpin"] && !given["+discover"]:
-		return dog.Request{}, errors.New("there is no name to ask for")
+		return dog.Request{}, errors.New("there is no name to query")
 	case c.Tries > maxTries:
 		return dog.Request{}, fmt.Errorf("at most %d attempts can be made here", maxTries)
 	case c.Timeout > maxTimeout:

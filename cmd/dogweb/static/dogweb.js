@@ -87,7 +87,7 @@ function showMemory() {
     el("h2", {}, "History"),
     history.length ? el("ul", {}, ...history.map((h) => el("li", {},
       el("button.line", { type: "button", title: new Date(h.at).toLocaleString(), onclick: () => { openMemory(false); setCommand(h.line); readCommand(); } }, h.line.replace(/^dog /, "")),
-      forget(h.line, () => store.set("history", history_().filter((x) => x.line !== h.line)))))) : el("p.quiet", {}, "Nothing asked yet"),
+      forget(h.line, () => store.set("history", history_().filter((x) => x.line !== h.line)))))) : el("p.quiet", {}, "No queries yet"),
     ...(zones.length ? [el("h2", {}, "Learned domains"), el("ul", {}, ...zones.map((z) => el("li", {},
       el("span.line", {}, z), forget(z, () => { const b = names(); b.forget(z); store.set("names", b.entries); }))))] : []),
     el("label", {}, isPrivate, " Private mode: remember nothing new"),
@@ -351,7 +351,7 @@ function render() {
   $("suggestions").replaceChildren(
     ...found.map((s) => button(s.tail, () => take(s.full + "."))),
     ...more.map((p) => button(p, () => take(p + q.name))),
-    ...(found.length || more.length ? [] : [el("span.quiet", {}, "Enter asks, Tab completes a name, Esc stops.")]));
+    ...(found.length || more.length ? [] : [el("span.quiet", {}, "Enter sends the query, Tab completes a name, Esc stops.")]));
   showGhost();
   showBanner();
 }
@@ -389,7 +389,7 @@ async function ask() {
 async function run(line, question) {
   running?.abort();
   const mine = (running = new AbortController());
-  busy(true, "Asking " + (Q.writeServer(question.server) || "this site's resolver"));
+  busy(true, "Querying " + (Q.writeServer(question.server) || "this site's resolver"));
   let response;
   try {
     response = await post("query", line, mine.signal);
@@ -485,11 +485,50 @@ function answerView(a, question) {
   ];
 }
 
+const verdictKind = { secure: "good", insecure: "warn", bogus: "bad" };
+const verdictSign = { secure: "✓", insecure: "–", bogus: "✕" };
+
+// The chain of trust, from the root down.
+function chainView(c, question) {
+  const t = Q.transports[question.transport];
+  const step = (s) => {
+    const kind = verdictKind[s.status] ?? "plain";
+    return el("li." + kind, {},
+      el("span.sign", { "aria-hidden": "true" }, verdictSign[s.status] ?? "?"),
+      el("div", {},
+        el("b.data", {}, s.title), " ", el("span.verdict", {}, s.status),
+        ...s.lines.map((l) => el(s.answer ? "div.data" : "div", {}, l)),
+        s.notes.length ? el("details", { open: s.status !== "secure" }, el("summary", {}, "Details"), ...s.notes.map((n) => el("p", {}, n))) : null));
+  };
+  return [
+    el("h2.asked", {}, c.name, " ", el("span", {}, c.type)),
+    el("p.pills", {}, pill(c.status.toUpperCase(), verdictKind[c.status]), pill(t.label, t.plain ? "plain" : "good"), pill(`${c.millis} ms`)),
+    el("ol.chain", {}, ...c.steps.map(step)),
+    el("p.quiet", {}, `Trust anchor: ${c.anchor}. Queried ${c.server}.`),
+  ];
+}
+
+// The transports that discovery found, each with a button to ask it.
+function discoveryView(d) {
+  const row = (e) => {
+    const details = [`Port ${e.port}`, e.name, e.http?.join("+"), e.verdict, e.note].filter((x) => x).join(" · ");
+    const use = async () => {
+      await change(() => Q.useEndpoint(q, e));
+      if (q.name) ask();
+    };
+    return el("li", {}, el("div", {}, el("div.data", {}, `${Q.transports[e.transport]?.label ?? e.transport} ${e.address}`),
+      el(e.verdict === "unverified" ? "div.quiet.unverified" : "div.quiet", {}, details)),
+      Q.transports[e.transport] ? el("button", { type: "button", "aria-label": `Use ${e.transport} at ${e.address}`, onclick: use }, "Use") : null);
+  };
+  return [el("section", {}, el("h2", {}, "Transports of " + d.target),
+    el("p.quiet", {}, (d.kind ? d.kind + ", " : "") + d.summary), el("ul.endpoints", {}, ...d.endpoints.map(row)))];
+}
+
 // What dog warns about, for the cards. Without an answer there was no
 // certificate to verify, and the lines with *** repeat the error.
 function cardNotes(r) {
   return r.warnings
-    .filter((w) => r.answer || !/^(WARNING: server certificate|\*\*\*)/.test(w))
+    .filter((w) => r.answer || r.chain || !/^(WARNING: server certificate|\*\*\*)/.test(w))
     .map((w) => (w.startsWith("WARNING: server certificate NOT verified")
       ? "Encrypted, but the server's certificate was not verified. TLSA or a pin, under All, checks it." : w));
 }
@@ -497,8 +536,9 @@ function cardNotes(r) {
 function showResult() {
   if (!shown) return;
   const { response: r, question } = shown;
-  const cards = store.get("cards", false) && r.answer;
-  $("view").hidden = !r.answer;
+  const some = r.answer || r.chain || r.discovery;
+  const cards = store.get("cards", false) && some;
+  $("view").hidden = !some;
   $("view").textContent = cards ? "dog's text" : "Cards";
   const { label, port } = Q.transports[question.transport];
   const direct = r.error?.startsWith("discovery found no usable") && question.transport !== "auto" &&
@@ -508,7 +548,8 @@ function showResult() {
     } }, `Try ${label} on port ${question.server?.port || port} anyway`);
   $("result").replaceChildren(...[
     r.error && notes("error", [direct ? `This server does not say that it has ${label}.` : r.error]), direct,
-    ...(cards ? [notes("warning", cardNotes(r)), ...answerView(r.answer, question)] : textView(r)),
+    ...(cards ? [notes("warning", cardNotes(r)), ...(r.chain ? chainView(r.chain, question) : []),
+      ...(r.answer ? answerView(r.answer, question) : []), ...(r.discovery ? discoveryView(r.discovery) : [])] : textView(r)),
   ].filter((x) => x));
   $("answer").scrollTop = 0;
 }
