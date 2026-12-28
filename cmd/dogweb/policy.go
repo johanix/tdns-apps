@@ -40,6 +40,15 @@ var allowedOptions = map[string]bool{
 	"+short": true, "+multi": true, "+width": true,
 }
 
+// ownRules are combinations that dogweb refuses beside those that dog does.
+var ownRules = []dog.Rule{
+	// dog ignores them without saying so (johanix/tdns#1411).
+	{Option: "+sigchase", Not: []string{"+pin", "+tlsa"}, Why: whyChase},
+	{Option: "+algchase", Not: []string{"+pin", "+tlsa"}, Why: whyChase},
+}
+
+const whyChase = "A chase does not verify the server's certificate."
+
 // checkCommand returns the request to run for c, or why dogweb refuses it.
 func checkCommand(c *dog.Command) (dog.Request, error) {
 	given := map[string]bool{}
@@ -75,9 +84,11 @@ func checkCommand(c *dog.Command) (dog.Request, error) {
 		return dog.Request{}, fmt.Errorf("at most %d attempts can be made here", maxTries)
 	case c.Timeout > maxTimeout:
 		return dog.Request{}, fmt.Errorf("+time can be at most %d here", int(maxTimeout.Seconds()))
-	case (given["+sigchase"] || given["+algchase"]) && (given["+pin"] || given["+tlsa"]):
-		// dog ignores them without saying so (johanix/tdns#1411).
-		return dog.Request{}, errors.New("a chase does not verify the server's certificate; leave out +pin and +tlsa")
+	}
+	for _, r := range ownRules {
+		if given[r.Option] && slices.ContainsFunc(r.Not, func(o string) bool { return given[o] }) {
+			return dog.Request{}, fmt.Errorf("%s Leave out %s.", r.Why, strings.Join(r.Not, " and "))
+		}
 	}
 	return rq, nil
 }

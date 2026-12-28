@@ -24,7 +24,11 @@ type Config struct {
 	LogFile          string   `yaml:"logfile"`
 	PrivateAddresses bool     `yaml:"privateaddresses"`
 	Ports            []uint16 `yaml:"ports"`
-	Limits           Limits   `yaml:"limits"`
+
+	// Buttons are links to other sites, by what they say.
+	Buttons map[string]string `yaml:"buttons"`
+
+	Limits Limits `yaml:"limits"`
 
 	origin  string // of PublicURL
 	proxies []netip.Prefix
@@ -80,6 +84,11 @@ func parseConfig(b []byte) (*Config, error) {
 			p = netip.PrefixFrom(a, a.BitLen())
 		}
 		c.proxies = append(c.proxies, p)
+	}
+	for name, link := range c.Buttons {
+		if u, err := url.Parse(link); err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
+			return nil, fmt.Errorf("buttons: %q is not a URL, for %s", link, name)
+		}
 	}
 	l := c.Limits
 	if l.Rate <= 0 || l.Burst < 1 || l.Running < 1 || l.PerServer < 1 || l.Total < 1 || l.Seconds < 1 || l.Seconds > 60 {

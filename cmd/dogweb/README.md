@@ -6,6 +6,26 @@ page: no installation, no terminal and no login.
 The page sends a dog command line. dogweb parses it with dog's own parser,
 checks it, runs it with dog's library, and shows what dog prints.
 
+## The page
+
+The controls make a dog command, which is always shown and is what is sent.
+It can be edited or pasted instead, and then sets the controls. dog's own text
+is shown first; "Cards" shows the same answer in parts. The names in an answer
+can be clicked.
+
+The history, and the names that complete new ones, are kept in the browser
+and nowhere else. In private mode nothing is added to them.
+
+`https://dog.example.net/#q=dog+example.com+MX` fills in a question, and does
+not ask it. What is after the `#` is not sent to the server.
+
+`https://dog.example.net/#buttons=stats` shows the link `stats` from the config
+in that browser, until it is told to forget.
+
+The script is in two files, without a framework or a build step:
+`static/question.js` is the logic, and `static/dogweb.js` the page. `go test`
+tests the first with `node`, if it is installed.
+
 ## Run
 
 Copy `tdns-dogweb.sample.yaml` to `/etc/tdns/tdns-dogweb.yaml`, set
