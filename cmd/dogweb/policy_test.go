@@ -24,6 +24,7 @@ func TestCheckCommand(t *testing.T) {
 		{"-x 192.0.2.1", true},
 		{"-4 -p 53 example.com", true},
 		{"@9.9.9.9 +discover", true},
+		{"@dns.example example.com +discover +tlsa", true},
 		{"@9.9.9.9 +dot +showpin", true},
 		{"example.com +sigchase +algchase", true},
 		{"example.com +tries=3 +time=5", true},

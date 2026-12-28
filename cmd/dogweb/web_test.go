@@ -99,8 +99,12 @@ func TestQuery(t *testing.T) {
 // makes connections of its own, and nothing tells what the address was.
 func TestSpecialAddressIsRefusedAndNotShown(t *testing.T) {
 	s, _ := testServer(t, "limits: { burst: 100 }\n")
-	for _, options := range []string{"", "+tcp", "+dot", "+doh", "+h3", "+doq", "+sigchase", "+sigchase +dot", "+discover", "+dot +showpin", "+doq +showpin", "+short", "-v"} {
-		for _, server := range []string{"127.0.0.2", "localhost", "[::1]", "[::ffff:127.0.0.2]"} {
+	for _, options := range []string{"", "+tcp", "+dot", "+doh", "+h3", "+doq", "+sigchase", "+sigchase +dot", "+discover", "+discover +tlsa", "+dot +showpin", "+doq +showpin", "+short", "-v"} {
+		servers := []string{"127.0.0.2", "localhost", "[::1]", "[::ffff:127.0.0.2]"}
+		if strings.Contains(options, "+tlsa") {
+			servers = []string{"localhost"} // dog takes only a name with it
+		}
+		for _, server := range servers {
 			line := "@" + server + " example.com " + options
 			_, resp := post(t.Context(), s, line, nil)
 			if resp.Error != errSpecial.Error() || resp.Text != "" || len(resp.Warnings) != 0 || resp.Discovery != nil {
