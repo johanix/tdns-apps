@@ -74,6 +74,21 @@ pre { margin: .5rem 0; overflow-x: auto; font-size: .85rem; line-height: 1.45; }
 .pill { padding: .05rem .5rem; border-radius: .4rem; background: var(--soft); font: 600 .8rem/1.6 ui-monospace, Menlo, Consolas, monospace; }
 .pill.good { color: var(--good); }
 .pill.bad { color: var(--bad); }
+.pill.warn { background: var(--warn); }
+.chain, .endpoints { list-style: none; margin: .75rem 0; padding: 0; font-size: .9rem; }
+.chain li { position: relative; display: flex; gap: .75rem; padding-bottom: 1rem; overflow-wrap: anywhere; }
+.chain li > div { flex: 1; min-width: 0; }
+.chain li:not(:last-child)::before { content: ""; position: absolute; left: .7rem; top: 1.5rem; bottom: 0; border-left: 2px solid var(--line); }
+.sign { flex: none; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: var(--soft); text-align: center; font-weight: 700; }
+.good .sign, .good .verdict { color: var(--good); }
+.bad .sign, .bad .verdict { color: var(--bad); }
+.warn .sign { background: var(--warn); }
+.verdict { font-size: .8rem; }
+details { font-size: .8rem; color: var(--quiet); }
+details p { margin: .15rem 0; }
+.endpoints li { display: flex; align-items: center; gap: .75rem; padding: .4rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.endpoints li > div { flex: 1; min-width: 0; }
+.unverified { color: var(--bad); }
 .record { padding: .4rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .data { font-size: .9rem; }
 .signature { font-size: .8rem; color: var(--quiet); }

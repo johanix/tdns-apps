@@ -10,8 +10,9 @@ checks it, runs it with dog's library, and shows what dog prints.
 
 The controls make a dog command, which is always shown and is what is sent.
 It can be edited or pasted instead, and then sets the controls. dog's own text
-is shown first; "Cards" shows the same answer in parts. The names in an answer
-can be clicked.
+is shown first; "Cards" shows the same answer in parts, the chain of trust as a
+list from the root down, and each transport that discovery found with a button
+to use it. The names in an answer can be clicked.
 
 The history, and the names that complete new ones, are kept in the browser
 and nowhere else. In private mode nothing is added to them.

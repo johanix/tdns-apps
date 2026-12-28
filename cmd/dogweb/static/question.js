@@ -87,6 +87,18 @@ export function setServer(q, server) {
   q.direct = false;
 }
 
+// Asks the endpoint e, of a discovery, from now on: directly, and with the pin
+// of its certificate if discovery verified that.
+export function useEndpoint(q, e) {
+  const overH3 = q.transport === "h3" && e.transport === "doh" && e.http?.includes("h3");
+  const usual = transports[e.transport].port ?? "53";
+  drop(q, "+pin", "+tlsa", "+ddrstrict", "+showpin");
+  setServer(q, { host: e.address, port: String(e.port) === usual ? "" : String(e.port), path: e.path && e.path !== "/dns-query" ? e.path : "" });
+  q.transport = overH3 ? "h3" : e.transport;
+  q.direct = !transports[e.transport].plain;
+  if (e.pin) set(q, "+pin", e.pin);
+}
+
 function broken(rules, names) {
   const has = (o) => names.includes(o);
   return rules.find((r) => has(r.option) && (r.not?.some(has) || (r.needs && !r.needs.some(has))));
