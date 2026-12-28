@@ -116,9 +116,29 @@ func TestSpecialAddressIsRefusedAndNotShown(t *testing.T) {
 
 func TestPort(t *testing.T) {
 	s, _ := testServer(t, "privateaddresses: true\n")
-	for _, line := range []string{"@127.0.0.1:25 example.com", "@127.0.0.1 -p 25 example.com +tcp", "https://127.0.0.1:8443/ example.com"} {
-		if _, resp := post(t.Context(), s, line, nil); !strings.Contains(resp.Error, "cannot be used here") {
+	for line, port := range map[string]string{"@127.0.0.1:25 example.com": "25", "@127.0.0.1 -p 25 example.com +tcp": "25",
+		"https://127.0.0.1:8443/ example.com": "8443", "@127.0.0.1:5353 +discover": "5353", "@127.0.0.1:5353 example.com +discover=dot": "5353"} {
+		if _, resp := post(t.Context(), s, line, nil); resp.Error != "port "+port+" cannot be used here" {
 			t.Errorf("%q: %+v", line, resp)
+		}
+	}
+}
+
+// A port that discovery finds is closed too, and that is what the page says,
+// but only when the command failed because of it.
+func TestPortFromDiscovery(t *testing.T) {
+	port := dnsServer(t, func(w dns.ResponseWriter, q *dns.Msg) {
+		r := answer(q, "example.com. 300 IN A 192.0.2.7")
+		if q.Question[0].Qtype == dns.TypeSVCB {
+			r = answer(q, "_dns.resolver.arpa. 300 IN SVCB 1 dns.example. alpn=dot port=5853 ipv4hint=127.0.0.1")
+		}
+		r.RecursionAvailable = true
+		_ = w.WriteMsg(r)
+	})
+	s, _ := testServer(t, "privateaddresses: true\nports: [ "+port+" ]\n")
+	for options, want := range map[string]string{"example.com +discover=dot": "port 5853 cannot be used here", "+discover": "", "example.com": ""} {
+		if _, resp := post(t.Context(), s, "@127.0.0.1:"+port+" "+options, nil); resp.Error != want {
+			t.Errorf("%q: error %q, want %q: %+v", options, resp.Error, want, resp)
 		}
 	}
 }
