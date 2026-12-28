@@ -1,0 +1,36 @@
+# tdns-dogweb -- dog, the DNS query tool, as a public web page.
+#
+# The values that are commented out are the defaults.
+
+# Where to listen. A web server with TLS, such as Caddy, goes in front.
+#listen: 127.0.0.1:8096
+
+# The URL people use. Commands are only taken from pages of this site.
+publicurl: https://dog.example.net
+
+# The web servers in front, by address or prefix. Their X-Forwarded-For is
+# believed. Without this, all visitors share the limits of one client.
+trustedproxies: [ 127.0.0.1, "::1" ]
+
+# Shown on the page: where to complain.
+contact: hostmaster@example.net
+
+# A new file each day, kept for 14 days. Without it, the log goes to stderr.
+# It has the address of the client and of the DNS server, but never the name.
+logfile: /var/log/tdns/tdns-dogweb.log
+
+# Private and other special addresses are refused as DNS servers, other than
+# this host's own resolver. Set to true only on a network of your own, where
+# the page cannot be reached from outside.
+#privateaddresses: false
+
+# The ports a DNS server may be asked on.
+#ports: [ 53, 443, 853 ]
+
+#limits:
+#   rate: 1          # commands a second from a client (IPv6: a /64)
+#   burst: 20        # commands at once from a client
+#   running: 3       # running at the same time for a client
+#   perserver: 10    # commands a second to one DNS server, from everyone
+#   total: 50        # running at the same time, for everyone
+#   seconds: 20      # for one command
