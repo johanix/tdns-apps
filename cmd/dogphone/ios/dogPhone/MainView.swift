@@ -77,8 +77,8 @@ struct AnswerBar: ViewModifier {
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 1) {
-                        Text(model.question.server?.title ?? "System resolver").font(.subheadline.weight(.semibold))
-                        Text(model.question.server?.place ?? "from this network")
+                        Text(model.serverTitle).font(.subheadline.weight(.semibold))
+                        Text(model.serverPlace)
                             .font(.caption.monospaced()).foregroundStyle(.secondary)
                     }
                     .lineLimit(1)
@@ -97,8 +97,8 @@ struct TopBar: View {
         HStack(spacing: 8) {
             Button { model.sheet = .servers } label: {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(model.question.server?.title ?? "System resolver").font(.subheadline.weight(.semibold))
-                    Text(model.question.server?.place ?? "from this network")
+                    Text(model.serverTitle).font(.subheadline.weight(.semibold))
+                    Text(model.serverPlace)
                         .font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
@@ -129,11 +129,15 @@ struct Dock: View {
     var body: some View {
         VStack(spacing: 8) {
             banner
-            transports
-            chips
-            if typing { suggestions }
-            types
-            entry
+            if model.typesCommand {
+                CommandEntry()
+            } else {
+                transports
+                chips
+                if typing { suggestions }
+                types
+                entry
+            }
             command
         }
         .padding(.vertical, 10)
@@ -147,7 +151,7 @@ struct Dock: View {
     @ViewBuilder private var banner: some View {
         if let notice = model.notice {
             Banner(text: notice, action: "OK") { model.notice = nil }.padding(.horizontal, 12)
-        } else if let problem = model.question.problem {
+        } else if !model.typesCommand, let problem = model.question.problem {
             Banner(text: problem.text, action: problem.fix.map { "Use " + $0.label }) {
                 if let fix = problem.fix { model.question.transport = fix }
             }
@@ -240,14 +244,7 @@ struct Dock: View {
             .frame(height: 48)
             .overlay { RoundedRectangle(cornerRadius: 11).stroke(.tint, lineWidth: 1.5) }
 
-            Button { model.running ? model.stop() : submit() } label: {
-                Text(model.running ? "Stop" : "Ask")
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.white)
-                    .frame(width: 58, height: 48)
-                    .background(model.running ? Color.red : .accentColor, in: .rect(cornerRadius: 11))
-            }
-            .buttonStyle(.plain)
+            AskButton { submit() }
         }
         .padding(.horizontal, 12)
     }
@@ -304,10 +301,18 @@ struct Dock: View {
 
     private var command: some View {
         HStack(spacing: 8) {
-            ScrollView(.horizontal) {
-                Text(model.commandLine).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+            if model.typesCommand {
+                Button("Use the controls") { model.useControls() }.font(.footnote.weight(.semibold))
+                Spacer()
+            } else {
+                ScrollView(.horizontal) {
+                    Text(model.commandLine).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .scrollIndicators(.hidden)
+                Button("Edit") { model.startCommand() }
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityLabel("Type the command")
             }
-            .scrollIndicators(.hidden)
             Button(copied ? "Copied" : "Copy") {
                 UIPasteboard.general.string = model.commandLine
                 copied = true
@@ -325,6 +330,22 @@ struct Dock: View {
     private func submit() {
         typing = false
         model.ask()
+    }
+}
+
+struct AskButton: View {
+    @Environment(AppModel.self) private var model
+    var ask: () -> Void
+
+    var body: some View {
+        Button { model.running ? model.stop() : ask() } label: {
+            Text(model.running ? "Stop" : "Ask")
+                .fontWeight(.semibold)
+                .foregroundStyle(.white)
+                .frame(width: 58, height: 48)
+                .background(model.running ? Color.red : .accentColor, in: .rect(cornerRadius: 11))
+        }
+        .buttonStyle(.plain)
     }
 }
 

@@ -15,6 +15,8 @@ struct Settings: Codable, Equatable {
     /// What the main screen was set to. iOS ends an app it has not shown for a
     /// while, and the next start goes on from here.
     var last: Question?
+    /// Whether the command is typed, instead of made with the controls. Nil for no.
+    var typesCommand: Bool?
 }
 
 /// What the app has learned. It stays on the phone, out of the backups.
@@ -23,14 +25,16 @@ struct Memory: Codable, Equatable {
         var id = UUID()
         var question: Question
         var date: Date
+        /// The command, if it was typed.
+        var line: String?
     }
 
     var history: [Asked] = []
     var names = NameBook()
 
-    mutating func remember(_ question: Question, at now: Date = .now) {
-        history.removeAll { $0.question == question }
-        history.insert(Asked(question: question, date: now), at: 0)
+    mutating func remember(_ question: Question, line: String? = nil, at now: Date = .now) {
+        history.removeAll { $0.line == line && (line != nil || $0.question == question) }
+        history.insert(Asked(question: question, date: now, line: line), at: 0)
         history = Array(history.prefix(100))
     }
 }

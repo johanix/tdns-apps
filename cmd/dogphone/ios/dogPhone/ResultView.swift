@@ -13,13 +13,14 @@ struct ResultView: View {
             if model.running {
                 HStack(spacing: 8) {
                     ProgressView()
-                    Text("Asking \(model.question.server?.title ?? "the system resolver")").foregroundStyle(.secondary)
+                    Text(model.typesCommand ? "Running the command" : "Asking \(model.question.server?.title ?? "the system resolver")").foregroundStyle(.secondary)
                 }
             }
             if let shown = model.shown {
                 content(shown.response, shown.question).opacity(model.running ? 0.45 : 1)
             } else if !model.running {
-                Text("Ask for a name below. The names you ask about are remembered on this device and complete the next ones.")
+                Text(model.typesCommand ? "Type a dog command below, as in a terminal. dog -h lists the options."
+                     : "Ask for a name below. The names you ask about are remembered on this device and complete the next ones.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -28,12 +29,7 @@ struct ResultView: View {
     @ViewBuilder private func content(_ r: Response, _ q: Question) -> some View {
         if model.raw {
             Notes(lines: r.warnings, color: .orange)
-            ScrollView(.horizontal) {
-                Text(r.text.isEmpty ? (r.error ?? "") : r.text)
-                    .font(.system(size: 11, design: .monospaced))
-                    .textSelection(.enabled)
-                    .fixedSize()
-            }
+            output(r)
         } else {
             if let error = r.error {
                 Text(q.name.isEmpty ? "Error" : "\(q.name) \(q.type)").font(.headline.monospaced())
@@ -48,6 +44,24 @@ struct ResultView: View {
             if let c = r.chain { ChainView(chain: c, question: q) }
             if let a = r.answer { AnswerView(answer: a, question: q) }
             if let d = r.discovery { DiscoveryView(discovery: d) }
+            // A zone transfer, for one, has no cards.
+            if r.error == nil && r.chain == nil && r.answer == nil && r.discovery == nil { output(r) }
+        }
+    }
+
+    /// The most text that is shown: a transferred zone can be far more than a
+    /// view can take.
+    private static let most = 200_000
+
+    @ViewBuilder private func output(_ r: Response) -> some View {
+        let text = r.text.isEmpty ? (r.error ?? "") : r.text
+        let isLong = text.utf8.count > Self.most
+        if isLong { Notes(lines: ["Only the first part of the output is shown."], color: .orange) }
+        ScrollView(.horizontal) {
+            Text(isLong ? String(text.prefix(Self.most)) : text)
+                .font(.system(size: 11, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize()
         }
     }
 }
