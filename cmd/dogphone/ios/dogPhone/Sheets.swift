@@ -293,7 +293,7 @@ struct ServerEditor: View {
                 TextField("Port, if not the standard one", text: $server.port).keyboardType(.numberPad)
                 plain("DoH path, if not /dns-query", $server.path)
             } footer: {
-                Text("The port is for UDP and TCP. For the others, the server is asked which ports it has them on; with a pin, TLSA, a path or Chase, this port is used.")
+                Text("The port is for UDP and TCP. For the others, the server is asked which ports it has them on; with a pin, a path or Chase, this port is used.")
             }
             Section {
                 ForEach(server.pins, id: \.self) { Text($0).font(.caption.monospaced()) }

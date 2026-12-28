@@ -109,10 +109,10 @@ extension Question {
     }
 
     /// Whether the server is first asked for its transports and their ports.
-    /// Dog does not do that with a chase, a pin or a TLSA record.
+    /// Dog does not do that with a chase or a pin.
     var discovers: Bool {
         if transport == .auto { return true }
-        return !transport.isPlain && direct != true && !chase && server?.checksCertificate != true && server?.path.isEmpty != false
+        return !transport.isPlain && direct != true && !chase && server?.pins.isEmpty != false && server?.path.isEmpty != false
     }
 
     /// The port of the transport when the server is not asked for it.
@@ -130,8 +130,8 @@ extension Question {
                 return Problem(text: "The TLSA record is at the server’s name. Edit \(server.title), and set its address to the name.",
                                fix: nil, blocks: true)
             }
-            if transport == .auto {
-                return Problem(text: "Auto can’t check this server’s pin or TLSA record.", fix: .dot, blocks: true)
+            if transport == .auto && !server.pins.isEmpty {
+                return Problem(text: "Auto can’t check this server’s pin.", fix: .dot, blocks: true)
             }
             if transport.isPlain {
                 return Problem(text: "This server’s pin or TLSA record can only be checked over an encrypted transport.",

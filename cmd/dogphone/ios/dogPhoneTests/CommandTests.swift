@@ -32,7 +32,9 @@ final class CommandTests: XCTestCase {
         XCTAssertEqual(line { $0.server = plain; $0.transport = .doq }, "dog @192.0.2.53 www.example.net. +discover=doq -p 5353")
         XCTAssertEqual(line { $0.server = plain; $0.transport = .doq; $0.direct = true }, "dog @192.0.2.53 www.example.net. +doq -p 5353")
         XCTAssertEqual(line { $0.transport = .dot; $0.chase = true }, "dog www.example.net. +dot +sigchase +algchase")
-        XCTAssertEqual(line { $0.server = Server(address: "192.0.2.53", tlsa: true); $0.transport = .dot }, "dog @192.0.2.53 www.example.net. +dot +tlsa")
+        XCTAssertEqual(line { $0.server = Server(address: "ns.example", port: "5353", tlsa: true); $0.transport = .dot },
+                       "dog @ns.example www.example.net. +discover=dot +tlsa -p 5353")
+        XCTAssertEqual(line { $0.server = Server(address: "192.0.2.53", pins: ["abc"]); $0.transport = .dot }, "dog @192.0.2.53 www.example.net. +dot +pin=abc")
         for l in ["dog www.example.net. +dot", "dog www.example.net. +discover=h3", "dog www.example.net. +discover"] {
             let (q, ignored) = try XCTUnwrap(Question.parse(l, types: types, servers: []))
             XCTAssertEqual(q.command()?.line, l)
