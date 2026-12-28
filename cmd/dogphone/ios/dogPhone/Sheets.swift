@@ -161,9 +161,13 @@ struct HistorySections: View {
                     chosen()
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(asked.question.name.isEmpty ? "Transports" : "\(asked.question.name)  \(asked.question.type)")
-                            .font(.subheadline.monospaced().weight(.medium)).foregroundStyle(.primary)
-                        Text(asked.question.command()?.line ?? "").font(.caption.monospaced()).foregroundStyle(.secondary)
+                        if let line = asked.line {
+                            Text(line).font(.subheadline.monospaced().weight(.medium)).foregroundStyle(.primary)
+                        } else {
+                            Text(asked.question.name.isEmpty ? "Transports" : "\(asked.question.name)  \(asked.question.type)")
+                                .font(.subheadline.monospaced().weight(.medium)).foregroundStyle(.primary)
+                            Text(asked.question.command()?.line ?? "").font(.caption.monospaced()).foregroundStyle(.secondary)
+                        }
                         Text(asked.date, format: .relative(presentation: .named)).font(.caption).foregroundStyle(.secondary)
                     }
                     .lineLimit(2)
@@ -188,7 +192,7 @@ struct HistorySections: View {
                     Button("Forget everything", role: .destructive) { model.forgetEverything() }
                 }
         } footer: {
-            Text("History and learned names stay on this device, and are not in its backups. In private mode nothing is added to them.")
+            Text("History and learned names stay on this device, and are not in its backups. In private mode nothing is added to them. Typed commands with a TSIG key are never kept.")
         }
     }
 }
@@ -246,8 +250,7 @@ struct ServerSections: View {
     private func row(_ title: String, _ detail: String, _ server: Server?) -> some View {
         HStack {
             Button {
-                model.question.server = server
-                model.question.direct = nil
+                model.choose(server)
                 chosen()
             } label: {
                 HStack {
@@ -256,7 +259,7 @@ struct ServerSections: View {
                         Text(detail).font(.caption.monospaced()).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if model.question.server?.id == server?.id { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                    if model.isChosen(server) { Image(systemName: "checkmark").foregroundStyle(.tint) }
                 }
                 .contentShape(.rect)
             }

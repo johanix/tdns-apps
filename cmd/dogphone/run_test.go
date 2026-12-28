@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,6 +88,26 @@ func TestRunGivesTheAnswerInParts(t *testing.T) {
 	}
 	if resp := runJSON(t, id, Request{}); resp.Error == "" {
 		t.Error("the id could be used again")
+	}
+}
+
+func TestLine(t *testing.T) {
+	port := serve(t, nil, "example.net. 300 IN MX 10 mail.example.net.")
+	resp := runJSON(t, runs.new(), Request{Line: "dog example.net MX +norec -p " + port}, "127.0.0.1")
+	if resp.Error != "" || resp.Answer == nil || resp.Answer.Type != "MX" || !strings.Contains(resp.Text, "mail.example.net.") {
+		t.Errorf("response %+v", resp)
+	}
+	for _, c := range []struct{ line, want string }{
+		{"dog 'example.net'", "quotes"},
+		{"dog example.net +nosuchoption", "nosuchoption"},
+		{"dog example.net", "resolver"},
+	} {
+		if resp := runJSON(t, runs.new(), Request{Line: c.line}); !strings.Contains(strings.ToLower(resp.Error), c.want) {
+			t.Errorf("%s: error %q, want %q in it", c.line, resp.Error, c.want)
+		}
+	}
+	if resp := runJSON(t, runs.new(), Request{Line: "dog -h"}); resp.Error != "" || !strings.Contains(resp.Text, "+bufsize=N") {
+		t.Errorf("help: %+v", resp)
 	}
 }
 

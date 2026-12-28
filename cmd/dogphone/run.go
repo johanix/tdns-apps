@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 
@@ -17,8 +18,10 @@ import (
 	"github.com/johanix/tdns/v2/dog/dogjson"
 )
 
-// Request is what the app asks for: a dog command line, in parts.
+// Request is what the app asks for: a dog command line, as it was typed or in
+// parts.
 type Request struct {
+	Line     string   `json:"line"` // instead of the parts
 	Args     []string `json:"args"`
 	Reverse  []string `json:"reverse"`
 	Port     string   `json:"port"`
@@ -90,15 +93,25 @@ func (rq Request) run(ctx context.Context, resolvers []string) (resp dogjson.Res
 			resp = dogjson.Failed(fmt.Sprintf("dog failed: %v", p))
 		}
 	}()
-	resolver, err := pickResolver(resolvers, rq.IPv4Only, rq.IPv6Only)
-	if err != nil && !namesServer(rq.Args) {
+	ask := dog.Request{Args: rq.Args, Reverse: rq.Reverse, Port: rq.Port, TsigKey: rq.TsigKey,
+		IPv4Only: rq.IPv4Only, IPv6Only: rq.IPv6Only}
+	if rq.Line != "" {
+		if words := strings.Fields(rq.Line); slices.Contains(words, "-h") || slices.Contains(words, "--help") {
+			return dogjson.New(nil, help(), "")
+		}
+		cmd, err := dog.ParseLine(rq.Line)
+		if err != nil {
+			return dogjson.Failed(err.Error())
+		}
+		ask = cmd.Request
+	}
+	resolver, err := pickResolver(resolvers, ask.IPv4Only, ask.IPv6Only)
+	if err != nil && !namesServer(ask.Args) {
 		return dogjson.Failed(err.Error())
 	}
+	ask.Resolver = resolver
 	var out, errOut strings.Builder
-	results, err := dog.Request{
-		Args: rq.Args, Reverse: rq.Reverse, Port: rq.Port, TsigKey: rq.TsigKey,
-		IPv4Only: rq.IPv4Only, IPv6Only: rq.IPv6Only, Resolver: resolver,
-	}.Run(ctx, &out, &errOut)
+	results, err := ask.Run(ctx, &out, &errOut)
 	resp = dogjson.New(results, out.String(), errOut.String())
 	switch {
 	case ctx.Err() != nil:
@@ -107,6 +120,24 @@ func (rq Request) run(ctx context.Context, resolvers []string) (resp dogjson.Res
 		resp.Error = err.Error()
 	}
 	return resp
+}
+
+// help is what "dog -h" says.
+func help() string {
+	var b strings.Builder
+	b.WriteString("dog [@server] name [type] [+option ...]\n\n" +
+		"-x address   the name of an address\n-p port\n-4, -6       IPv4 or IPv6 only\n" +
+		"-y [algorithm:]name:secret\n             sign with a TSIG key\n-v, -d       say more\n\n")
+	for _, o := range dog.Options {
+		name := o.Name
+		if v, optional := strings.CutPrefix(o.Value, "["); optional {
+			name += "[=" + v
+		} else if v != "" {
+			name += "=" + v
+		}
+		fmt.Fprintf(&b, "%s\n    %s\n", name, o.Help)
+	}
+	return b.String()
 }
 
 func namesServer(args []string) bool {

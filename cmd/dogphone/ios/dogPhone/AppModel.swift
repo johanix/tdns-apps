@@ -69,6 +69,7 @@ final class AppModel {
     struct Shown {
         var question: Question
         var response: Response
+        var line: String?
     }
 
     var question = Question() {
@@ -90,10 +91,18 @@ final class AppModel {
     private var reading: Task<Void, Never>?
     private var typeWasSuggested = false
 
+    /// The command that is typed. It may have a TSIG secret in it, so it is
+    /// not saved.
+    var line = "" { didSet { if line != oldValue { notice = nil } } }
+    private var made = "" // what the controls last put in it
+    private var draft = ""
+    private var recalled: Int?
+
     init() {
         settings = Storage.load(Settings.self, from: "settings.json") ?? Settings()
         memory = Storage.load(Memory.self, from: "memory.json") ?? Memory()
         if let last = settings.last { question = last }
+        if typesCommand { startCommand() }
     }
 
     // MARK: the controls
@@ -107,6 +116,7 @@ final class AppModel {
     }
 
     var commandLine: String {
+        if typesCommand { return line }
         var q = question
         if Self.isCommand(q.name) { return q.name }
         if q.name.isEmpty && q.transport != .auto {
@@ -213,13 +223,85 @@ final class AppModel {
         }
     }
 
+    // MARK: the typed command
+
+    var typesCommand: Bool { settings.typesCommand == true }
+
+    /// Goes on in the command that the controls amount to, or in the one that
+    /// was typed if the controls are as they were.
+    func startCommand() {
+        let command = Self.isCommand(question.name) ? question.name : TypedCommand.line(for: question)
+        settings.typesCommand = true
+        raw = true
+        guard command != made else { return }
+        made = command
+        line = command
+        noteKey(of: question.server)
+    }
+
+    func useControls() {
+        settings.typesCommand = false
+        raw = false
+        notice = nil
+    }
+
+    private func noteKey(of server: Server?) {
+        if let server, !server.tsigName.isEmpty { notice = "The TSIG key of \(server.title) is not in the command. Add it with -y." }
+    }
+
+    func edited(_ text: String) {
+        line = text
+        recalled = nil
+    }
+
+    /// The up and down arrows of a shell.
+    func recall(older: Bool) {
+        let lines = memory.history.map { $0.line ?? TypedCommand.line(for: $0.question) }
+        let next = (recalled ?? (lines.first == line ? 0 : -1)) + (older ? 1 : -1)
+        guard next < lines.count, next >= 0 || recalled != nil else { return }
+        if recalled == nil { draft = line }
+        recalled = next < 0 ? nil : next
+        line = next < 0 ? draft : lines[next]
+    }
+
+    private func askCommand() {
+        let typed = line.trimmingCharacters(in: .whitespaces)
+        guard !["", "dog", "dig"].contains(typed.lowercased()) else {
+            notice = "Type a command first."
+            return
+        }
+        recalled = nil
+        run(Request(line: typed), asked: controls(for: typed).question, line: typed)
+    }
+
+    /// What the controls can say of the command. The answer's cards show it,
+    /// and what is asked from them goes on from it.
+    private func controls(for line: String) -> (question: Question, ignored: [String]) {
+        let command = Self.isCommand(line) ? line : "dog " + line
+        var (question, ignored) = Question.parse(command, types: Set(Dog.types), servers: settings.servers) ?? (Question(), [])
+        question.name = Self.complete(question.name)
+        return (question, ignored)
+    }
+
+    /// The answer's cards ask with the controls: they are set from the command
+    /// that was answered. Returns what they cannot say of it.
+    private func leaveCommand() -> String? {
+        guard typesCommand else { return nil }
+        useControls()
+        guard let answered = shown?.line else { return nil }
+        let (parsed, ignored) = controls(for: answered)
+        question = parsed
+        typeWasSuggested = false
+        return ignored.isEmpty ? nil : "Left out: " + ignored.joined(separator: ", ")
+    }
+
     // MARK: asking
 
     func ask() {
+        if typesCommand { return askCommand() }
         reading?.cancel()
         if !readCommand() { return }
-        question.name = question.name.trimmingCharacters(in: .whitespaces)
-        if !question.name.isEmpty && !question.name.hasSuffix(".") && !DomainName.isAddress(question.name) { question.name += "." }
+        question.name = Self.complete(question.name.trimmingCharacters(in: .whitespaces))
         if let problem = question.problem, problem.blocks { return }
         let asked = question
         let secret = asked.server.flatMap { $0.tsigName.isEmpty ? nil : Keychain.secret(for: $0.id) }
@@ -231,6 +313,14 @@ final class AppModel {
             notice = asked.name.isEmpty ? "Type a name or an address first." : "That is not a domain name or an address."
             return
         }
+        run(request, asked: asked)
+    }
+
+    private static func complete(_ name: String) -> String {
+        name.isEmpty || name.hasSuffix(".") || DomainName.isAddress(name) ? name : name + "."
+    }
+
+    private func run(_ request: Request, asked: Question, line: String? = nil) {
         notice = nil
         task?.cancel()
         running = true
@@ -238,9 +328,9 @@ final class AppModel {
             let response = await Dog.run(request)
             // Another question has taken over, or Stop was pressed.
             if Task.isCancelled { return }
-            shown = Shown(question: asked, response: response)
+            shown = Shown(question: asked, response: response, line: line)
             running = false
-            remember(asked, response)
+            remember(asked, response, line: line)
         }
     }
 
@@ -250,13 +340,21 @@ final class AppModel {
     }
 
     func ask(about name: String, type: String = "A") {
+        let left = leaveCommand()
         question.name = name
         question.type = type
         typeWasSuggested = false
         ask()
+        if let left { notice = left }
     }
 
     func load(_ asked: Memory.Asked) {
+        if let typed = asked.line {
+            if !typesCommand { startCommand() }
+            edited(typed)
+            return
+        }
+        if typesCommand { useControls() }
         question = asked.question
         typeWasSuggested = false
     }
@@ -269,23 +367,35 @@ final class AppModel {
         if let path = endpoint.path, path != "/dns-query" { server.path = path }
         // What discovery verified stays verified.
         if let pin = endpoint.pin { server.pins = [pin] }
+        let left = leaveCommand()
         if question.server?.address != server.address || !server.pins.isEmpty || !server.port.isEmpty || !server.path.isEmpty {
             question.server = server
         }
         question.transport = transport
         question.direct = true
         if !question.name.isEmpty { ask() }
+        if let left { notice = left }
     }
 
     /// Asks again at the port, which the server did not say it has.
     func askDirectly() {
+        let left = leaveCommand()
         question.direct = true
         ask()
+        if let left { notice = left }
     }
 
-    private func remember(_ asked: Question, _ response: Response) {
-        guard !settings.privateMode, response.answer != nil || response.chain != nil || response.discovery != nil else { return }
-        memory.remember(asked)
+    private func remember(_ asked: Question, _ response: Response, line: String?) {
+        guard !settings.privateMode else { return }
+        if let line {
+            guard response.error == nil, !TypedCommand.hasKey(line) else { return }
+            memory.remember(asked, line: line)
+            // The command may have had several names.
+            guard asked.name.lowercased() == (response.answer?.name ?? response.chain?.name)?.lowercased() else { return }
+        } else {
+            guard response.answer != nil || response.chain != nil || response.discovery != nil else { return }
+            memory.remember(asked)
+        }
         if let a = response.answer, ["NOERROR", "NXDOMAIN"].contains(a.rcode) {
             memory.names.learn(asked.name, zone: a.zone, exists: a.rcode == "NOERROR")
         } else if let c = response.chain {
@@ -300,14 +410,34 @@ final class AppModel {
 
     // MARK: servers
 
+    func choose(_ server: Server?) {
+        if typesCommand {
+            edited(TypedCommand.line(line, asking: server))
+            noteKey(of: server)
+        } else {
+            question.server = server
+            question.direct = nil
+        }
+    }
+
+    func isChosen(_ server: Server?) -> Bool {
+        typesCommand ? TypedCommand.server(in: line) == server.map { TypedCommand.words(for: $0)[0] } : question.server?.id == server?.id
+    }
+
+    var serverTitle: String {
+        guard typesCommand else { return question.server?.title ?? "System resolver" }
+        return settings.servers.first(where: isChosen)?.title ?? TypedCommand.server(in: line).map { String($0.trimmingPrefix("@")) } ?? "System resolver"
+    }
+
+    var serverPlace: String { typesCommand ? "from the command" : question.server?.place ?? "from this network" }
+
     func save(_ server: Server) {
         if let i = settings.servers.firstIndex(where: { $0.id == server.id }) {
             settings.servers[i] = server
         } else {
             settings.servers.append(server)
         }
-        question.server = server
-        question.direct = nil
+        choose(server)
     }
 
     func remove(_ server: Server) {

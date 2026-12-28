@@ -4,6 +4,8 @@ import Foundation
 
 /// What dog is given: the JSON that cmd/dogphone reads.
 struct Request: Encodable, Equatable {
+    /// The command as it was typed, instead of its parts.
+    var line = ""
     var args: [String] = []
     var reverse: [String] = []
     var port = ""
