@@ -56,6 +56,8 @@ func TestCheckCommand(t *testing.T) {
 		{"example.com -d", false},
 		{"example.com +sigchase +dot +pin=AAAA", false},
 		{"example.com +sc +dot +tlsa", false},
+		{"example.com +algchase +dot +pin=AAAA", false},
+		{"@dns.example example.com +ac +dot +tlsa", false},
 		{"example.com +nosuchoption", false},
 	} {
 		cmd, err := dog.ParseLine(tc.line)

@@ -74,7 +74,7 @@ func checkCommand(c *dog.Command) (dog.Request, error) {
 		return dog.Request{}, fmt.Errorf("at most %d attempts can be made here", maxTries)
 	case c.Timeout > maxTimeout:
 		return dog.Request{}, fmt.Errorf("+time can be at most %d here", int(maxTimeout.Seconds()))
-	case given["+sigchase"] && (given["+pin"] || given["+tlsa"]):
+	case (given["+sigchase"] || given["+algchase"]) && (given["+pin"] || given["+tlsa"]):
 		// dog ignores them without saying so (johanix/tdns#1411).
 		return dog.Request{}, errors.New("a chase does not verify the server's certificate; leave out +pin and +tlsa")
 	}
