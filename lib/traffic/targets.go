@@ -1,9 +1,12 @@
 package traffic
 
 import (
+	"crypto/x509"
+	"fmt"
 	"io"
 	"log"
 	"net"
+	"os"
 	"sync/atomic"
 	"time"
 
@@ -14,9 +17,30 @@ import (
 var (
 	connsPerTarget int    // --conns
 	tlsVerify      bool   // --tls-verify
+	caFile         string // --ca-file
 	serverName     string // --server-name
 	dohPath        string // --doh-path
 )
+
+// rootCAs are the roots --ca-file names, nil for the system's.
+var rootCAs *x509.CertPool
+
+// loadRoots reads the CA certificates of --ca-file; "" is nil, the
+// system's roots.
+func loadRoots(path string) (*x509.CertPool, error) {
+	if path == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(b) {
+		return nil, fmt.Errorf("%s: no PEM certificate in it", path)
+	}
+	return pool, nil
+}
 
 // discoverOut is where discovery prints what it found; nil means the
 // log, for a run that may be detached.
@@ -185,6 +209,7 @@ func buildTargets(names []string, qnames []string, probe bool,
 					host:     t.key,
 					sni:      sni,
 					verify:   tlsVerify,
+					roots:    rootCAs,
 					dohPath:  dohPath,
 					httpHost: sni,
 					conns:    connsPerTarget,
