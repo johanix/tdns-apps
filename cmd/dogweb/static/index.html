@@ -20,14 +20,14 @@
 <div id="chips" class="row"></div>
 <div id="types" class="row" role="group" aria-label="Record type"></div>
 <div class="entry">
-<input id="server" type="text" list="servers" aria-label="Server to ask" placeholder="this site's resolver" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="500">
+<input id="server" type="text" list="servers" aria-label="Server to query" placeholder="this site's resolver" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="500">
 <datalist id="servers"></datalist>
 <div class="name">
 <span id="ghost" aria-hidden="true"></span>
 <input id="name" type="text" autofocus aria-label="Name or address" placeholder="name or address" enterkeyhint="go" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="2000">
 <output id="type" aria-label="Record type"></output>
 </div>
-<button id="ask" type="submit">Ask</button>
+<button id="ask" type="submit">Query</button>
 <button id="stop" type="button" hidden>Stop</button>
 </div>
 <div id="suggestions" class="row" role="group" aria-label="Names to complete with"></div>
@@ -35,17 +35,17 @@
 <div class="command">
 <input id="command" type="text" aria-label="The dog command; it can be edited" enterkeyhint="go" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="2000">
 <button id="copy" type="button" title="Copy the command">Copy</button>
-<button id="link" type="button" title="Copy a link that fills in this question, and does not ask it">Link</button>
+<button id="link" type="button" title="Copy a link that fills in this query, and does not send it">Link</button>
 <a href="https://github.com/johanix/tdns/tree/main/cmdv2/dog" title="Run the command on your own computer">Get dog</a>
 </div>
 </form>
 <section id="answer" aria-live="polite">
 <div class="bar"><span id="status"></span>
 <button id="view" type="button" hidden></button></div>
-<div id="result"><p class="quiet">Ask for a name. The names you ask about are remembered in this browser only, and complete the next ones.</p></div>
+<div id="result"><p class="quiet">Enter a name to query. The names you query are remembered in this browser only, and complete the next ones.</p></div>
 <footer>
 <p>This is <a href="https://github.com/johanix/tdns">dog</a>, a DNS query tool like dig, run on this server. The queries come from here and not from your computer, so an answer can differ from the one you would get yourself. Without a server they go to this site's own resolver.</p>
-<p>Logged for {{.LogDays}} days: your address, the address of the DNS server, and the transport. The name you ask for is not logged. Contact: {{.Contact}}</p>
+<p>Logged for {{.LogDays}} days: your address, the address of the DNS server, and the transport. The name you query is not logged. Contact: {{.Contact}}</p>
 </footer>
 </section>
 </main>

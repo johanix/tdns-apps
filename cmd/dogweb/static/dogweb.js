@@ -87,7 +87,7 @@ function showMemory() {
     el("h2", {}, "History"),
     history.length ? el("ul", {}, ...history.map((h) => el("li", {},
       el("button.line", { type: "button", title: new Date(h.at).toLocaleString(), onclick: () => { openMemory(false); setCommand(h.line); readCommand(); } }, h.line.replace(/^dog /, "")),
-      forget(h.line, () => store.set("history", history_().filter((x) => x.line !== h.line)))))) : el("p.quiet", {}, "Nothing asked yet"),
+      forget(h.line, () => store.set("history", history_().filter((x) => x.line !== h.line)))))) : el("p.quiet", {}, "No queries yet"),
     ...(zones.length ? [el("h2", {}, "Learned domains"), el("ul", {}, ...zones.map((z) => el("li", {},
       el("span.line", {}, z), forget(z, () => { const b = names(); b.forget(z); store.set("names", b.entries); }))))] : []),
     el("label", {}, isPrivate, " Private mode: remember nothing new"),
@@ -351,7 +351,7 @@ function render() {
   $("suggestions").replaceChildren(
     ...found.map((s) => button(s.tail, () => take(s.full + "."))),
     ...more.map((p) => button(p, () => take(p + q.name))),
-    ...(found.length || more.length ? [] : [el("span.quiet", {}, "Enter asks, Tab completes a name, Esc stops.")]));
+    ...(found.length || more.length ? [] : [el("span.quiet", {}, "Enter sends the query, Tab completes a name, Esc stops.")]));
   showGhost();
   showBanner();
 }
@@ -389,7 +389,7 @@ async function ask() {
 async function run(line, question) {
   running?.abort();
   const mine = (running = new AbortController());
-  busy(true, "Asking " + (Q.writeServer(question.server) || "this site's resolver"));
+  busy(true, "Querying " + (Q.writeServer(question.server) || "this site's resolver"));
   let response;
   try {
     response = await post("query", line, mine.signal);
@@ -504,7 +504,7 @@ function chainView(c, question) {
     el("h2.asked", {}, c.name, " ", el("span", {}, c.type)),
     el("p.pills", {}, pill(c.status.toUpperCase(), verdictKind[c.status]), pill(t.label, t.plain ? "plain" : "good"), pill(`${c.millis} ms`)),
     el("ol.chain", {}, ...c.steps.map(step)),
-    el("p.quiet", {}, `Trust anchor: ${c.anchor}. Asked ${c.server}.`),
+    el("p.quiet", {}, `Trust anchor: ${c.anchor}. Queried ${c.server}.`),
   ];
 }
 

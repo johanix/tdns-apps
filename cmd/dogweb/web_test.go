@@ -247,7 +247,7 @@ func TestClient(t *testing.T) {
 
 func TestPage(t *testing.T) {
 	s, _ := testServer(t, "")
-	for path, want := range map[string]string{"/": "The name you ask for is not logged", "/dogweb.js": "textContent", "/dogweb.css": "body"} {
+	for path, want := range map[string]string{"/": "The name you query is not logged", "/dogweb.js": "textContent", "/dogweb.css": "body"} {
 		w := httptest.NewRecorder()
 		s.handler().ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 200 || !strings.Contains(w.Body.String(), want) || w.Header().Get("Content-Security-Policy") == "" {

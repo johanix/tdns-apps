@@ -17,8 +17,8 @@ to use it. The names in an answer can be clicked.
 The history, and the names that complete new ones, are kept in the browser
 and nowhere else. In private mode nothing is added to them.
 
-`https://dog.example.net/#q=dog+example.com+MX` fills in a question, and does
-not ask it. What is after the `#` is not sent to the server.
+`https://dog.example.net/#q=dog+example.com+MX` fills in a query, and does
+not send it. What is after the `#` is not sent to the server.
 
 `https://dog.example.net/#buttons=stats` shows the link `stats` from the config
 in that browser, until it is told to forget.
