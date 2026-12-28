@@ -47,3 +47,4 @@ cmd/sewhois/*.sqlite-wal
 cmd/sewhois/*.sqlite-shm
 cmd/sewhois/tdns-sewhois.yaml
 cmd/zonegen/tdns-zonegen
+cmd/dogweb/tdns-dogweb

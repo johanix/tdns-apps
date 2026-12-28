@@ -27,6 +27,12 @@ logfile: /var/log/tdns/tdns-dogweb.log
 # The ports a DNS server may be asked on.
 #ports: [ 53, 443, 853 ]
 
+# Links to other sites of yours. A browser shows those that a link to this page
+# has named, as in https://dog.example.net/#buttons=stats, and remembers them.
+# Anyone can find the addresses in the source of the page.
+#buttons:
+#   stats: https://stats.example.net
+
 #limits:
 #   rate: 1          # commands a second from a client (IPv6: a /64)
 #   burst: 20        # commands at once from a client

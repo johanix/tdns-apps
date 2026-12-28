@@ -5,23 +5,54 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>dog on the web</title>
 <link rel="stylesheet" href="dogweb.css">
-<script src="dogweb.js" defer></script>
+<script id="setup" type="application/json">{{.Setup}}</script>
+<script src="dogweb.js" type="module"></script>
 </head>
 <body>
-<main>
+<header>
 <h1>dog</h1>
-<form id="form">
-<label for="command">dog</label>
-<input id="command" type="text" autofocus autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="2000" placeholder="@9.9.9.9 example.com MX +dnssec">
+<nav id="sites" aria-label="Other sites"></nav>
+<button id="open-memory" type="button" aria-controls="memory" aria-expanded="false">History</button>
+</header>
+<main>
+<form id="form" autocomplete="off">
+<div id="transports" role="radiogroup" aria-label="Transport"></div>
+<div id="chips" class="row"></div>
+<div id="types" class="row" role="group" aria-label="Record type"></div>
+<div class="entry">
+<input id="server" type="text" list="servers" aria-label="Server to ask" placeholder="this site's resolver" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="500">
+<datalist id="servers"></datalist>
+<div class="name">
+<span id="ghost" aria-hidden="true"></span>
+<input id="name" type="text" autofocus aria-label="Name or address" placeholder="name or address" enterkeyhint="go" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="2000">
+<output id="type" aria-label="Record type"></output>
+</div>
 <button id="ask" type="submit">Ask</button>
-<button id="cancel" type="button" hidden>Cancel</button>
+<button id="stop" type="button" hidden>Stop</button>
+</div>
+<div id="suggestions" class="row" role="group" aria-label="Names to complete with"></div>
+<div id="banner" role="alert" hidden><span></span><button type="button"></button></div>
+<div class="command">
+<input id="command" type="text" aria-label="The dog command; it can be edited" enterkeyhint="go" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="2000">
+<button id="copy" type="button" title="Copy the command">Copy</button>
+<button id="link" type="button" title="Copy a link that fills in this question, and does not ask it">Link</button>
+<a href="https://github.com/johanix/tdns/tree/main/cmdv2/dog" title="Run the command on your own computer">Get dog</a>
+</div>
 </form>
-<p id="error" role="alert" hidden></p>
-<pre id="output" aria-live="polite"></pre>
-</main>
+<section id="answer" aria-live="polite">
+<div class="bar"><span id="status"></span>
+<button id="view" type="button" hidden></button></div>
+<div id="result"><p class="quiet">Ask for a name. The names you ask about are remembered in this browser only, and complete the next ones.</p></div>
 <footer>
-<p>This is <a href="https://github.com/johanix/tdns">dog</a>, a DNS query tool like dig, run on this server. The queries come from here and not from your computer, so an answer can differ from the one you would get yourself. Without a server (<code>@</code>) they go to this server's own resolver.</p>
+<p>This is <a href="https://github.com/johanix/tdns">dog</a>, a DNS query tool like dig, run on this server. The queries come from here and not from your computer, so an answer can differ from the one you would get yourself. Without a server they go to this site's own resolver.</p>
 <p>Logged for {{.LogDays}} days: your address, the address of the DNS server, and the transport. The name you ask for is not logged. Contact: {{.Contact}}</p>
 </footer>
+</section>
+</main>
+<aside id="memory" aria-label="History"></aside>
+<dialog id="all" aria-label="All options">
+<form method="dialog"><h2>All options</h2><button>Done</button></form>
+<div id="options"></div>
+</dialog>
 </body>
 </html>

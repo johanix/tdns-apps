@@ -24,6 +24,7 @@ import (
 	"github.com/johanix/tdns/v2/core"
 	"github.com/johanix/tdns/v2/dog"
 	"github.com/johanix/tdns/v2/dog/dogjson"
+	"github.com/miekg/dns"
 )
 
 const maxBody = 4096
@@ -44,6 +45,29 @@ type server struct {
 	resolver func(core.AddrFamily) (string, error)
 }
 
+// setup is what the page is given to make its controls of.
+type setup struct {
+	Options []dog.Option      `json:"options"`
+	Rules   []dog.Rule        `json:"rules"`
+	Types   []string          `json:"types"`
+	Buttons map[string]string `json:"buttons"`
+}
+
+func newSetup(cfg *Config) setup {
+	st := setup{Rules: append(slices.Clone(dog.Rules), ownRules...), Buttons: cfg.Buttons}
+	for _, o := range dog.Options {
+		if allowedOptions[o.Name] {
+			st.Options = append(st.Options, o)
+		}
+	}
+	for _, t := range dog.TypeNames() {
+		if t != "AXFR" && t != "IXFR" {
+			st.Types = append(st.Types, t)
+		}
+	}
+	return st
+}
+
 func newServer(cfg *Config, logger *log.Logger) *server {
 	l := cfg.Limits
 	return &server{
@@ -58,13 +82,16 @@ func newServer(cfg *Config, logger *log.Logger) *server {
 
 func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
+	st := newSetup(s.cfg)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = index.Execute(w, map[string]any{"Contact": s.cfg.Contact, "LogDays": logDays})
+		_ = index.Execute(w, map[string]any{"Contact": s.cfg.Contact, "LogDays": logDays, "Setup": st})
 	})
 	mux.HandleFunc("GET /dogweb.js", asset("dogweb.js", "text/javascript"))
+	mux.HandleFunc("GET /question.js", asset("question.js", "text/javascript"))
 	mux.HandleFunc("GET /dogweb.css", asset("dogweb.css", "text/css"))
 	mux.HandleFunc("POST /query", s.query)
+	mux.HandleFunc("POST /parse", s.parse)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; "+
@@ -88,7 +115,7 @@ func asset(name, contentType string) http.HandlerFunc {
 	}
 }
 
-func reply(w http.ResponseWriter, status int, resp dogjson.Response) {
+func reply(w http.ResponseWriter, status int, resp any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
@@ -99,20 +126,95 @@ func refuse(w http.ResponseWriter, status int, why string) {
 	reply(w, status, dogjson.Failed(why))
 }
 
-// query runs the dog command in the body, {"command": "..."}.
-func (s *server) query(w http.ResponseWriter, r *http.Request) {
+// fromPage says whether r is from our own page, and if not refuses it.
+func (s *server) fromPage(w http.ResponseWriter, r *http.Request) bool {
 	// Another site must not send commands with its visitors' browsers. A
 	// browser says in Origin which site a POST is from, and asks first
 	// before it sends JSON to another one.
 	if r.Header.Get("Origin") != s.cfg.origin {
 		refuse(w, http.StatusForbidden, "commands can only be sent from "+s.cfg.origin)
-		return
+		return false
 	}
 	if t, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); t != "application/json" {
 		refuse(w, http.StatusUnsupportedMediaType, "the command must be sent as JSON")
+		return false
+	}
+	return true
+}
+
+// command reads the dog command in the body, {"command": "..."}, or refuses
+// the request and returns nil.
+func command(w http.ResponseWriter, r *http.Request) *dog.Command {
+	// Read to its end: only then does the server notice, and cancel the
+	// request, when the browser goes away.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err != nil {
+		refuse(w, http.StatusBadRequest, "the command is too long, or did not arrive")
+		return nil
+	}
+	var in struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		refuse(w, http.StatusBadRequest, "the request is not JSON")
+		return nil
+	}
+	cmd, err := dog.ParseLine(in.Command)
+	if err != nil {
+		refuse(w, http.StatusBadRequest, err.Error())
+		return nil
+	}
+	return cmd
+}
+
+// parsed is what the page sets its controls from.
+type parsed struct {
+	Names     []string          `json:"names"`
+	Reverse   []string          `json:"reverse"`
+	Type      string            `json:"type"` // "" if none was given
+	Server    string            `json:"server"`
+	Port      string            `json:"port"`
+	Path      string            `json:"path"`
+	Transport string            `json:"transport"`
+	Options   []dog.GivenOption `json:"options"`
+	IPv4Only  bool              `json:"ipv4Only"`
+	IPv6Only  bool              `json:"ipv6Only"`
+	Verbose   bool              `json:"verbose"`
+	// Refused is why the command cannot be asked here as it is.
+	Refused string `json:"refused,omitempty"`
+}
+
+// parse says what a command means, without running it. It contacts nothing, so
+// it has no limits.
+func (s *server) parse(w http.ResponseWriter, r *http.Request) {
+	if !s.fromPage(w, r) {
 		return
 	}
+	c := command(w, r)
+	if c == nil {
+		return
+	}
+	p := parsed{Names: append([]string{}, c.Names...), Reverse: append([]string{}, c.Request.Reverse...),
+		Server: c.Server, Port: c.Port, Path: c.Path, Transport: c.Transport,
+		Options:  append([]dog.GivenOption{}, c.Options...),
+		IPv4Only: c.Request.IPv4Only, IPv6Only: c.Request.IPv6Only, Verbose: c.Request.Verbose}
+	if c.Type != dns.TypeNone {
+		p.Type = dns.Type(c.Type).String()
+	}
+	if c.Request.Short {
+		p.Options = append(p.Options, dog.GivenOption{Name: "+short"})
+	}
+	if _, err := checkCommand(c); err != nil {
+		p.Refused = err.Error()
+	}
+	reply(w, http.StatusOK, p)
+}
 
+// query runs the dog command in the body.
+func (s *server) query(w http.ResponseWriter, r *http.Request) {
+	if !s.fromPage(w, r) {
+		return
+	}
 	client := s.client(r)
 	key := clientKey(client)
 	if !s.clients.start(key, time.Now()) {
@@ -122,23 +224,8 @@ func (s *server) query(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.clients.end(key)
 
-	// Read to its end: only then does the server notice, and cancel the
-	// request, when the browser goes away.
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
-	if err != nil {
-		refuse(w, http.StatusBadRequest, "the command is too long, or did not arrive")
-		return
-	}
-	var in struct {
-		Command string `json:"command"`
-	}
-	if err := json.Unmarshal(body, &in); err != nil {
-		refuse(w, http.StatusBadRequest, "the request is not JSON")
-		return
-	}
-	cmd, err := dog.ParseLine(in.Command)
-	if err != nil {
-		refuse(w, http.StatusBadRequest, err.Error())
+	cmd := command(w, r)
+	if cmd == nil {
 		return
 	}
 	rq, err := checkCommand(cmd)
